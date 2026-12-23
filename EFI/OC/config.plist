@@ -94,6 +94,14 @@
 				<key>Path</key>
 				<string>SSDT-PEPFWD.aml</string>
 			</dict>
+			<dict>
+				<key>Comment</key>
+				<string>Disable ACPI S3 so S0ixStandby owns sleep</string>
+				<key>Enabled</key>
+				<true/>
+				<key>Path</key>
+				<string>SSDT-NameS3-disable.aml</string>
+			</dict>
 		</array>
 		<key>Delete</key>
 		<array/>
@@ -241,6 +249,44 @@
 				<key>Replace</key>
 				<data>
 				WE9TSQ==
+				</data>
+				<key>ReplaceMask</key>
+				<data>
+				</data>
+				<key>Skip</key>
+				<integer>0</integer>
+				<key>TableLength</key>
+				<integer>0</integer>
+				<key>TableSignature</key>
+				<data>
+				</data>
+			</dict>
+			<dict>
+				<key>Base</key>
+				<string></string>
+				<key>BaseSkip</key>
+				<integer>0</integer>
+				<key>Comment</key>
+				<string>_S3 to XS3</string>
+				<key>Count</key>
+				<integer>0</integer>
+				<key>Enabled</key>
+				<true/>
+				<key>Find</key>
+				<data>
+				X1MzXw==
+				</data>
+				<key>Limit</key>
+				<integer>0</integer>
+				<key>Mask</key>
+				<data>
+				</data>
+				<key>OemTableId</key>
+				<data>
+				</data>
+				<key>Replace</key>
+				<data>
+				WFMzXw==
 				</data>
 				<key>ReplaceMask</key>
 				<data>
@@ -1720,7 +1766,7 @@
 				Rg==
 				</data>
 				<key>boot-args</key>
-				<string>alcid=99 -v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H -wex-d13-sleep-wells -s0ixd3 -s0ixwifipm -s0ixhdapm s0ixhdapg=0</string>
+				<string>alcid=99 -v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H -wex-d13-sleep-wells -s0ixd3 -s0ixwifipm -s0ixhdapm s0ixhdapg=0 -s0ixdbg</string>
 				<key>csr-active-config</key>
 				<data>
 				AwgAAA==
