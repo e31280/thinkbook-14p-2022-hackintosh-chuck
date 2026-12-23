@@ -36,7 +36,7 @@ updated: 2026-12-23
 - ELAN0662 触摸板
 - 内置键盘和基本 OpenCore 启动
 
-本仓库没有把 HDMI、USB-C 外接显示器和系统睡眠唤醒列入稳定承诺。`-wex-panel-only` 会主动只走内屏路径。需要排障时优先使用无图形回退配置。
+本仓库没有把 HDMI、USB-C 外接显示器和系统睡眠唤醒列入稳定承诺。`-wex-panel-only` 会主动只走内屏路径。需要排障时请使用 Git 上一个已知可用提交或先前备份的 EFI。
 
 ## 图形加速方案
 
@@ -94,22 +94,19 @@ RTL8852BE 使用 `AirPort_RTW89.kext`。OpenCore 中的加载顺序已经固定�
 
 ## SMBIOS 和隐私
 
-仓库里的两个配置都使用占位符，不包含本机序列号、MLB、UUID 或 ROM。
+仓库里的主配置使用占位符，不包含本机序列号、MLB、UUID 或 ROM。
 
 - `EFI/OC/config.plist` 是图形加速配置
-- `profiles/config-no-gfx.plist` 是无图形回退配置
 
 首次使用前必须为自己的机器生成 SMBIOS，并把四个字段写入实际使用的配置。不要把生成后的配置重新提交到公共仓库。
 
-## 安装与回退
+## 安装
 
 1. 先备份当前 ESP 中的 `EFI` 目录。
 2. 将仓库中的 `EFI` 复制到 ESP 根目录。
 3. 在 `EFI/OC/config.plist` 中填入自己的 SMBIOS。
 4. 用 `python3 tools/validate-stable-efi.py` 检查配置和文件路径。
 5. 重启后从 OpenCore 选择 macOS。
-
-发生黑屏或需要排除图形栈时，把 `profiles/config-no-gfx.plist` 复制为 `EFI/OC/config.plist`，然后重启。该配置会禁用 WhateverXe，并保留 Wi-Fi、触摸板和有线网卡所需组件。
 
 ## 验证命令
 

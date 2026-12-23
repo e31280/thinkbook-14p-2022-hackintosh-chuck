@@ -8,7 +8,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STABLE = ROOT / "EFI" / "OC" / "config.plist"
-FALLBACK = ROOT / "profiles" / "config-no-gfx.plist"
 REQUIRED_KEXTS = {
     "Lilu.kext",
     "VirtualSMC.kext",
@@ -76,8 +75,7 @@ def enabled_kexts(config: dict) -> set[str]:
 
 def main() -> int:
     stable = load(STABLE)
-    fallback = load(FALLBACK)
-    for label, config in (("stable", stable), ("fallback", fallback)):
+    for label, config in (("stable", stable),):
         missing = [str(p.relative_to(ROOT)) for p in enabled_paths(config) if not p.exists()]
         if missing:
             fail(f"{label} has missing enabled paths: {', '.join(missing)}")
@@ -102,9 +100,6 @@ def main() -> int:
     missing_kexts = sorted(REQUIRED_KEXTS - kexts)
     if missing_kexts:
         fail(f"stable config missing enabled kexts: {', '.join(missing_kexts)}")
-    if "WhateverXe.kext" in enabled_kexts(fallback):
-        fail("fallback still enables WhateverXe")
-
     wex_info = plistlib.loads((ROOT / "EFI/OC/Kexts/WhateverXe.kext/Contents/Info.plist").read_bytes())
     if wex_info.get("CFBundleShortVersionString") != "0.8.7":
         fail("WhateverXe is not the verified 0.8.7 build")
@@ -116,7 +111,6 @@ def main() -> int:
     print("stable EFI validation passed")
     print("WhateverXe", wex_info.get("CFBundleShortVersionString"))
     print("enabled kexts", len(kexts))
-    print("fallback graphics", "disabled")
     return 0
 
 if __name__ == "__main__":
