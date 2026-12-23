@@ -86,6 +86,14 @@
 				<key>Path</key>
 				<string>SSDT-DEEPIDLE.aml</string>
 			</dict>
+			<dict>
+				<key>Comment</key>
+				<string>S0ixStandby PNP0D80 forwarding</string>
+				<key>Enabled</key>
+				<true/>
+				<key>Path</key>
+				<string>SSDT-PEPFWD.aml</string>
+			</dict>
 		</array>
 		<key>Delete</key>
 		<array/>
