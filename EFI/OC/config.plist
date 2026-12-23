@@ -262,19 +262,21 @@
 				</data>
 			</dict>
 			<dict>
+				<key>Arch</key>
+				<string>Any</string>
 				<key>Base</key>
 				<string></string>
 				<key>BaseSkip</key>
 				<integer>0</integer>
 				<key>Comment</key>
-				<string>_S3 to XS3</string>
+				<string>_S3 SLP_TYP 5 to 7 for S0ix Deep Idle</string>
 				<key>Count</key>
-				<integer>0</integer>
+				<integer>1</integer>
 				<key>Enabled</key>
 				<true/>
 				<key>Find</key>
 				<data>
-				X1MzXw==
+				X1MzXxIHBAoF
 				</data>
 				<key>Limit</key>
 				<integer>0</integer>
@@ -286,7 +288,7 @@
 				</data>
 				<key>Replace</key>
 				<data>
-				WFMzXw==
+				X1MzXxIHBAoH
 				</data>
 				<key>ReplaceMask</key>
 				<data>
