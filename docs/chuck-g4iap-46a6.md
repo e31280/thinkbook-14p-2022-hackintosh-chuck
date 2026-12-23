@@ -67,6 +67,10 @@ framebuffer-stolenmem    = 0000C003
 
 WhateverXe Graphics 安装包没有放进仓库。需要完整图形用户空间时，单独安装与当前 WhateverXe 版本匹配的 `WhateverXe-Graphics-0.4.6.pkg`，不要把安装包提交到 Git。
 
+## 音频方案
+
+扬声器和耳机输出使用 `AppleALC.kext`，当前布局参数是 `alcid=99`，对应本机 Realtek ALC257 路径。内置 Intel DMIC 麦克风是独立的 SOF 设备，AppleALC 不负责它。若需要内置麦克风，需要另外安装 VoodooHDA-SOF 到 `/Library/Extensions`，并使用对应的 `-voodoosof -voodoosofcandidate` 参数。
+
 ## 触摸板方案
 
 触摸板使用 `VoodooI2C`。`EFI/OC/Kexts/VoodooI2C.kext/Contents/Info.plist` 已将 Alder Lake I2C 控制器 `8086:51E8` 加入 `VoodooI2CPCILakeController` 的 `IOPCIMatch`。
