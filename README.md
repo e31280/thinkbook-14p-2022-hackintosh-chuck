@@ -310,6 +310,15 @@ macOS 下持续功耗曾被 EC 限制在 25 W、单核被锁 3.5 GHz。最终方
 > 2026-11-23 曾误判为「EC 固件层无解」，已更正；旧文 [docs/cpu-power.md](docs/cpu-power.md) 已废弃。
 > The 2026-11-23 "EC firmware, unsolvable" conclusion was wrong and is corrected here.
 
+## 亮度键与滑杆 / Brightness keys & slider
+
+亮度键快速连按时，ThinkBook 的 EC 固件只发 2 个 ACPI 查询事件（`_Q8E`/`_Q8F` → `Notify(GFX0.DD1F, 0x86/0x87)`），导致亮度少一格、停在 896/1024（87.5%）。
+慢按（≥0.5s）或鼠标可到 1024。WEX、BrightnessKeys、WindowServer、淡入均已排除。
+控制中心滑杆“差一点点”是圆形滑块只在悬停/拖动时绘制，实际值已是最大值。
+详见 [docs/brightness-keys.md](docs/brightness-keys.md)。
+
+> *Rapid presses coalesce ACPI notifications at the EC layer (measured with an instrumented BrightnessKeys); slow presses or the mouse reach 1024. The slider's small gap is just the hover-only thumb rendering.*
+
 ## 内置麦克风（已解决）
 
 Intel DMIC（`8086:51C8`）通过 [VoodooHDA-SOF](https://github.com/new-green/VoodooHDA-SOF) 驱动：
