@@ -1,0 +1,71 @@
+================================================================
+  Windows 摄像头位置检查 / Camera Port Check (Windows)
+  目的 / Purpose:
+    确认 Bison 摄像头挂在哪条 USB / 哪个 port；
+    判断相机是否走 Intel IPU（MIPI）。
+    Find which USB controller/port the Bison camera is on, and
+    whether it is a MIPI/IPU device.
+  时间 / Time: ~3 分钟 / ~3 minutes
+================================================================
+
+【准备 / Preparation】
+- 启动 Windows，插电 / Boot Windows, connect AC power
+- 不需要联网（但要用浏览器打开本文件链接）/ No network needed except for downloading this file
+
+----------------------------------------------------------------
+第一步：PowerShell 查相机 / Step 1: PowerShell query
+不需要管理员 / No admin required
+----------------------------------------------------------------
+1. 按 Win+X → “终端(管理员)” 或 “Windows PowerShell(管理员)”
+   Press Win+X → Terminal (Admin) or Windows PowerShell (Admin)
+2. 粘贴下面整段，回车 / Paste this block and press Enter:
+
+$d = Get-PnpDevice -PresentOnly | Where-Object {
+  $_.FriendlyName -match 'Camera|摄像|IPU|Imaging|Bison' -or
+  $_.InstanceId -match 'VID_5986|VID_174F'
+}
+$d | Select-Object FriendlyName,Class,Status,Problem,InstanceId,LocationPaths |
+     Format-List
+
+3. 把输出全部复制或拍照 / Copy or photograph all output
+
+   重点看 / What to look for:
+   - FriendlyName 有没有 "Integrated Camera" / "IR Camera" / "Intel(R) IPU"
+   - LocationPaths 形如 / like this:
+       PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(6)
+                               ↑ 最后的 USB(6) 就是端口号 / port number
+   - InstanceId 形如 / like: USB\VID_5986&PID_2146\...
+
+----------------------------------------------------------------
+第二步：设备管理器看“位置信息”（可选）
+Step 2: Device Manager location info (optional)
+----------------------------------------------------------------
+1. Win+X → 设备管理器 / Device Manager
+2. 展开“照相机”或“图像设备” / Expand Cameras or Imaging devices
+3. 右键相机 → 属性 → 详细信息
+   Right-click camera → Properties → Details
+4. “属性”下拉选 位置信息 / Select "Location information"
+5. 记下类似 "Port_#0006.Hub_#0003" 的值
+6. 再选 硬件 ID（Hardware Ids），记下 VID/PID
+
+----------------------------------------------------------------
+第三步：填结果 / Step 3: Fill in results
+----------------------------------------------------------------
+相机 FriendlyName = ______________________
+InstanceId        = ______________________
+LocationPaths     = ______________________
+位置信息 / Location = ______________________
+有没有 IR Camera / IPU / Imaging 设备？
+IR Camera / IPU / Imaging present? = ______
+
+----------------------------------------------------------------
+判断 / Interpretation
+----------------------------------------------------------------
+- LocationPaths 最后的 USB(n) 是 6 → 相机在 port 6 (HS06)，符合 DSDT 的 RCAM@6
+  Last USB(n) is 6 → camera is on port 6 (HS06), matches RCAM@6
+- 是别的数字 → 端口判断不对，需要重新对 USBMap
+  Other number → remap USBMap
+- 没有 USB\VID_5986，只有 Intel IPU/Imaging → 相机走 MIPI/IPU，
+  macOS 无驱动 → 无解
+  Only IPU/Imaging, no USB device → MIPI/IPU camera, no macOS driver → unsolvable
+================================================================
