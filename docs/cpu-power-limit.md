@@ -88,8 +88,8 @@
   *Retest S0ix sleep/wake and the microphone after changing CPU power management.*
 - `CPUFriendDataProvider` 派生自 Apple 的频率向量 plist：仓库附带生成结果，也提供生成脚本（`tools/power-limit/make-cpufriend-data.py`），可在本机重新生成。
   *The data provider is derived from Apple's frequency-vector plist; the repo ships both the generated kext and the generator script.*
-- 55 W 下满载温度约 95 °C（风扇仍低速）。若想更凉，把 kext 中目标 PL 改回 45 W，或在 Windows 对比风扇曲线。
-  *At 55 W the package reaches ~95 °C with the low fan curve. Lower the target to 45 W if you prefer cooler operation.*
+- EC 性能命令（`ECCC(0x60,0xA0)`）同时会切到性能风扇曲线，风扇会明显提速（实测可听到）。55 W 满载温度约 95 °C。若想更凉，把 kext 中目标 PL 改回 45 W。
+  *The EC performance command also switches to the performance fan curve (audibly faster). At 55 W the package reaches ~95 °C. Lower the target to 45 W if you prefer cooler operation.*
 - 不要用 `voltageshift` 读任意 MSR（缺少 #GP 保护）；本方案不需要它。
   *Do not use voltageshift to read arbitrary MSRs; it lacks #GP protection. This solution does not need it.*
 - 已保留 `config.plist` 备份（`*.bak-*`）以便回退。
