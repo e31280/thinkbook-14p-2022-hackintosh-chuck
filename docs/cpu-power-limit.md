@@ -101,3 +101,13 @@
 - [OC-Little-Translated — Enabling CPU Power Management](https://github.com/5T33Z0/OC-Little-Translated/tree/main/01_Adding_missing_Devices_and_enabling_Features/CPU_Power_Management) — 12 代需要 SSDT-PLUG-ALT + Fake CPUID + CPUFriend
 - [acidanthera/CPUFriend](https://github.com/acidanthera/CPUFriend) / [CPUFriendFriend](https://github.com/corpnewt/CPUFriendFriend)
 - [erpalma/throttled](https://github.com/erpalma/throttled) — RAPL/MCHBAR 寄存器位置参考
+
+## 稳定性：读取 MSR 0x1AF 导致的 panic（2026-12-23，已修复 / Fixed）
+
+- **现象** / *Symptom*：2026-12-23 10:15 与 14:21 两次 kernel panic，报 `kernel stack overflow`，backtrace 含 `org.local.ThinkBookPL (2.0.3)`
+- **根因** / *Root cause*：`updateStatusLocked()` 每次 tick 读取 **MSR 0x1AF**（12500H 上不存在）→ `#GP`；XNU 在 exception stack 上执行 `current_kernel_stack_depth()`，把"不在线程 kernel stack 上"误判为栈溢出而 panic
+  *`updateStatusLocked()` read **MSR 0x1AF** (not present on 12500H) on every tick → `#GP`; XNU then ran `current_kernel_stack_depth()` on the exception stack and mis-detected it as a stack overflow.*
+- **修复** / *Fix*：删掉 1AD/1AE/1AF 三个调试 MSR 的读取（`updateStatusLocked` 与 `start` 各一处），版本 **2.0.4**
+  *Removed all 1AD/1AE/1AF debug MSR reads, version **2.0.4**.*
+- **教训** / *Lesson*：`Current = 0` 不存在的 MSR 一律不要读；`rdmsr_carefully` 也不能保证安全（与 `voltageshift` 读 0x1AF 的 panic 同源）
+  *Never read MSRs that don't exist; `rdmsr_carefully` is not a guarantee.*

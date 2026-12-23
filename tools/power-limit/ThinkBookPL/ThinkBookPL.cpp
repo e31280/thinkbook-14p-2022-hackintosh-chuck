@@ -346,20 +346,14 @@ void updateStatusLocked() {
     else if (gEppState == 2 && gLastSyncedEpp >= 0) snprintf(eppBuf, sizeof(eppBuf), "1 (relay %d)", gLastSyncedEpp);
     else if (gEppState < 0) snprintf(eppBuf, sizeof(eppBuf), "1 (n/a)");
     else snprintf(eppBuf, sizeof(eppBuf), "1 (wait)");
-    bool okT1=false, okT2=false, okT3=false;
-    uint64_t trl1 = rdmsr64(0x1AD, &okT1);
-    uint64_t trl2 = rdmsr64(0x1AE, &okT2);
-    uint64_t trl3 = rdmsr64(0x1AF, &okT3);
     snprintf(gStatus, sizeof(gStatus),
              "mode 0x%x (%s), ac %d, pl %d, target %d/%d W, active %d/%d W, tau 56 s, hw_max %d/%d W, "
-             "guard %d (cap %d W), skin %d (sen1 %s, cap %d W), epp %s, pkg %d C %d W, mchbar %s%s, rewrites %u, wakes %u, "
-             "trl 1AD=0x%llx 1AE=0x%llx 1AF=0x%llx",
+             "guard %d (cap %d W), skin %d (sen1 %s, cap %d W), epp %s, pkg %d C %d W, mchbar %s%s, rewrites %u, wakes %u",
              gModeVal, modeName(gModeVal), gAcOnline, gPlApplied,
              gTargetPl1W, gTargetPl2W, gActivePl1W, gActivePl2W,
              gHwMaxPl1W, gHwMaxPl2W, gGuard, gGuardCapW,
              gSkinGuard, sen1Buf, gSkinCapW, eppBuf,
-             gPkgTempC, gPkgW, mchState, conflictTag, gMchRewrites, gWakeCount,
-             (unsigned long long)trl1, (unsigned long long)trl2, (unsigned long long)trl3);
+             gPkgTempC, gPkgW, mchState, conflictTag, gMchRewrites, gWakeCount);
 }
 
 // Caller must hold gLock.
@@ -798,13 +792,6 @@ bool ThinkBookPL::start(IOService *provider) {
     if (!super::start(provider)) return false;
 
     int flag = 0;
-    {   bool okA=false, okB=false, okC=false;
-        uint64_t trl1 = rdmsr64(0x1AD, &okA);
-        uint64_t trl2 = rdmsr64(0x1AE, &okB);
-        uint64_t trl3 = rdmsr64(0x1AF, &okC);
-        IOLog("ThinkBookPL: TRL 1AD=0x%llx(%d) 1AE=0x%llx(%d) 1AF=0x%llx(%d)\n",
-              (unsigned long long)trl1, okA, (unsigned long long)trl2, okB, (unsigned long long)trl3, okC);
-    }
     if (PE_parse_boot_argn("-legionecoff", &flag, sizeof(flag))) {
         gDisabled = true;
         IOLog("ThinkBookPL: disabled by -legionecoff\n");

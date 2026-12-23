@@ -37,6 +37,9 @@
 | 合盖锁屏 | ✅ | 自定义 LaunchDaemon + login.framework 私有 API |
 | 显示器睡眠/唤醒 | ✅ | WEX issue #22 修复 6（`wrapDisplay13FBIRQ` 唤醒分支） |
 | 电池合盖 60 秒自动关机 | ✅ | 同上 |
+| 摄像头（RGB/IR UVC） | ✅ | 修复 USBMap（`model`=SMBIOS + Tahoe 新键），见 §7.6 |
+| CPU 功耗墙 / 睿频 | ✅ | ThinkBookPL 2.0.4 + SSDT-ECRW/PERF + CPUFriend，见功耗墙章节 |
+| Siri | ⏳ | 需登录 Apple ID（见 [docs/siri.md](docs/siri.md)） |
 | 蓝牙 | ❌ | Realtek 无驱动 |
 | S3 睡眠 | ❌ | WEX 驱动缺陷（见 §6） |
 | HDMI / USB-C 视频 | ❌ | `-wex-panel-only` 只保留内屏 |
@@ -439,6 +442,8 @@ MODEL=Samsung SSD 980 PRO 500GB FW=1B2QGXA7 ..." @IONVMeController.cpp:5848
 2. **睡眠**：目前只能靠合盖方案；等上游修 WEX 的电源钩子
 3. **HDMI/USB-C 视频**：`-wex-panel-only` 的代价，需要外接显示时得改接线补丁
 4. **重装系统后**：需重装 Graphics 0.4.4 pkg、重跑合盖脚本；EFI 不变
+5. **Siri**：必须登录 Apple ID（iCloud），否则拿不到客户端证书，见 [docs/siri.md](docs/siri.md)
+6. **SMBIOS**：用 `macserial` 生成并在 Apple 官网确认「序列号无效」，见 [docs/smbios.md](docs/smbios.md)
 
 ---
 
@@ -459,7 +464,7 @@ MODEL=Samsung SSD 980 PRO 500GB FW=1B2QGXA7 ..." @IONVMeController.cpp:5848
 本仓库 `EFI/` 目录是当前可用的 OpenCore EFI（**2026-12-22 同步**）：
 
 - WhateverXe **0.8.7** 组合构建（Display13 wake gate + `-wex-s0-csb-resync` + `-wex-panel-only`）
-- **ThinkBookPL.kext**（MCHBAR + MSR PL 55 W）、**SSDT-ECRW.aml**、**SSDT-PERF.aml**（EC 性能命令）
+- **ThinkBookPL.kext 2.0.4**（MCHBAR + MSR PL 55 W）、**SSDT-ECRW.aml**、**SSDT-PERF.aml**（EC 性能命令）
 - **CPUFriend.kext** + **CPUFriendDataProvider.kext**（`hwp=off`，解锁单核 4.5 GHz）
 - SimpleHDA / AppleALC 保留但禁用；麦克风由系统侧 **VoodooHDA-SOF**（`/Library/Extensions`，boot-args `-voodoosof -voodoosofcandidate`）提供
 
