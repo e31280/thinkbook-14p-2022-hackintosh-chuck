@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STABLE = ROOT / "EFI" / "OC" / "config.plist"
 REQUIRED_KEXTS = {
     "Lilu.kext",
+    "AppleALC.kext",
     "VirtualSMC.kext",
     "WhateverXe.kext",
     "AMFIAnchor.kext",
@@ -24,6 +25,7 @@ REQUIRED_KEXTS = {
     "VoodooPS2Controller.kext",
 }
 REQUIRED_ARGS = {
+    "alcid=99",
     "-allow3d",
     "-disablegfxfirmware",
     "-igfxdvmt",

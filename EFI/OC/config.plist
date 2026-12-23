@@ -401,6 +401,24 @@
 				<key>Arch</key>
 				<string>x86_64</string>
 				<key>BundlePath</key>
+				<string>AppleALC.kext</string>
+				<key>Comment</key>
+				<string>Realtek ALC257 audio (AppleALC 1.9.8)</string>
+				<key>Enabled</key>
+				<true/>
+				<key>ExecutablePath</key>
+				<string>Contents/MacOS/AppleALC</string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string></string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
+				<string>x86_64</string>
+				<key>BundlePath</key>
 				<string>AMFIAnchor.kext</string>
 				<key>Comment</key>
 				<string>WhateverXe CA trust (v0.1.2)</string>
@@ -1668,7 +1686,7 @@
 				Rg==
 				</data>
 				<key>boot-args</key>
-				<string>-v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H</string>
+				<string>alcid=99 -v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H</string>
 				<key>csr-active-config</key>
 				<data>
 				AwgAAA==
