@@ -1,62 +1,103 @@
-# CPU 持续功耗墙（25W）排查记录 / Sustained CPU power limit (25W) investigation
+# CPU 功耗墙与睿频上限 — 最终解决 / Sustained CPU Power Limit & Turbo Cap — Solved
 
-> 2026-11-23。最终结论：**PL1 25W 由 EC 固件强制，macOS 侧软件无解**；短时 PL2 45W 正常。
-> Final conclusion: **the 25 W PL1 is enforced by the EC firmware and cannot be overridden from macOS**; the 45 W PL2 burst works normally.
+> 2026-12-22。之前（2026-11-23）曾判定"EC 固件限制、macOS 无解"，**该结论是错的**。本文记录最终方案。
+>
+> 2026-12-22. An earlier note (2026-11-23) concluded "enforced by EC firmware, unsolvable from macOS" — **that conclusion was wrong**. This document records the final solution.
 
-## 现象 / Symptom
+## 结果 / Results
 
-| 场景 | 结果 |
+| 指标 / Metric | 修复前 / Before | 修复后 / After |
+|---|---|---|
+| 持续 Package 功耗 / Sustained package power | 25 W | **~50 W**（峰值 55 W）|
+| 全核平均频率 / All-core average (16T) | ~1.0–1.2 GHz | **~2.76 GHz** |
+| 单核最高频率 / Single-core peak | 3.5 GHz（曾被锁）| **4.5 GHz** |
+| 温度 / Temperature | 73 °C | 92–95 °C（`Package Hot=0`，未热降频）|
+| Windows 野兽模式 / Windows beast mode | 45–55 W | 同左（基准）|
+
+单线程测试 / Single-thread: `Core Max = 4500 MHz`，平均 4026 MHz，package 49–54 W。
+
+## 根因 / Root causes
+
+三个独立的问题叠加在一起 / Three independent problems stacked up:
+
+1. **EC 功耗策略**：EC 在没有执行性能命令时把持续功耗压到 25 W；仅写 `ITSM=4`（EC 0x15 模式位）不够，必须真正执行 `ECCC(0x60,0xA0)` 命令。
+   *EC power policy*: the EC clamps sustained power to 25 W unless the performance command `ECCC(0x60,0xA0)` is actually executed. Writing `ITSM=4` (EC 0x15 mode bits) alone is not enough.
+
+2. **RAPL 镜像寄存器**：现代 Intel 平台的 package power limit 除了 MSR 0x610 还有 **`MCHBAR + 0x59A0`**（RAPL PACKAGE_RAPL_LIMIT 镜像）。只改 MSR 不会持续生效，需要直接写 MCHBAR（And 定时重写）。
+   *RAPL mirror*: besides MSR 0x610, the package power limit lives at **`MCHBAR + 0x59A0`** (RAPL PACKAGE_RAPL_LIMIT mirror). Writing the MSR alone is not sustained; MCHBAR must be written (and re-written).
+
+3. **HWP 模式下 3.5 GHz 上限**：macOS XCPM 对 Alder Lake（非原生支持）用 HWP 时，请求的 performance level 被硬件按自己的刻度解释，实际最高只能到 ~3.5 GHz。
+   *3.5 GHz cap in HWP mode*: on Alder Lake (not natively supported), XCPM uses HWP; the requested performance levels are interpreted by hardware in its own scale, capping the real clock at ~3.5 GHz.
+   **解法 / Fix**: 用 CPUFriend 注入频率向量，把 `hwp` 从 on 改为 **off**（配合 EPP=0x00、perf-bias=0x00），让 XCPM 改用传统 P-State 表（表中有 4500 MHz）→ 单核 4.5 GHz。
+   Inject frequency vectors via CPUFriend with `hwp` set to **off** (plus EPP=0x00, perf-bias=0x00), so XCPM falls back to the legacy P-State table (which contains 4500 MHz) → 4.5 GHz single-core.
+
+## 关键发现 / Key findings
+
+| 发现 / Finding | 说明 / Notes |
 |---|---|
-| 单线程 | ~3.3 GHz（可能是 E 核上限） |
-| 4 线程 | 前 ~25 s 37W/3.1GHz，之后 25W/1.1GHz |
-| 16 线程 | 25W / 1.2GHz（PL1） |
-| Windows「野兽模式」 | **45W 持续** |
+| Deep Idle (S0ix) 不调用 `_WAK` / `_PTS` | 所有依赖 `_WAK` 触发的 ACPI 实验（SSDT-PL45、PL45b、MCHBAR 由 ACPI 写）都无效。验证：SSDT 已加载但 EC 标记字节 0x99 未变。<br>All `_WAK`-triggered experiments were no-ops under S0ix. The SSDT loaded, but the EC marker byte 0x99 never changed. |
+| ACPI 改名 `_WAK` → `XWAK` 的必要性 | 我们的 SSDT 才能提供自己的 `_WAK`。但 S0ix 下不会被调用。<br>Needed so our SSDT can define `_WAK`; unused under S0ix. |
+| YogaSMC EC 读写的条件 | 必须同时存在 `RE1B` 和 `RECB` 方法（`validateEC` 要求两者），且 `WE1B` 用于写；否则 UserClient 返回 `0xe00002ca`（IOError）。<br>`validateEC` requires both `RE1B` and `RECB`, and `WE1B` for writes; otherwise the UserClient returns `0xe00002ca` (IOError). |
+| EC 命令寄存器是 MMIO 不是 EC RAM | `CMDB/DAT0..` 在 `SMA2 = 0xFE0B0A00`（SystemMemory），`MODE` 在 `ERAM = 0xFE0B0300`。用户态无法直接写 MMIO，所以用 SSDT 映射 + `WE1B` 特殊 offset 触发。<br>The command registers live in MMIO (`SMA2 = 0xFE0B0A00`), not EC RAM. We map them in an SSDT and trigger the sequence through a magic `WE1B` offset. |
+| 触发方式 / Trigger | `ecwrite write 0x98 1` → `WE1B(0x98)` → SSDT `PERF`：写 `DAT0=0xA0`、`CMDB=0x60`、等 CMDB 清零、`MODE=0x13`。<br>`ecwrite write 0x98 1` invokes `WE1B(0x98)` → SSDT `PERF` sequence. |
+| EC dump 对比 | 均衡 vs 野兽的 EC RAM 0x00–0x99 只有 0x15/0x18 模式位和电池/温度遥测，没有功耗寄存器。<br>EC RAM diff (balanced vs beast) shows only mode bits and telemetry — no power register. |
+| `voltageshift read` 危险 | 读不存在的 MSR（如 0x1AF）会触发 #GP → kernel panic。应使用 kext 里 `rdmsr_carefully`。<br>Reading a non-existent MSR via voltageshift causes #GP → kernel panic. Use `rdmsr_carefully` inside a kext instead. |
 
-- MSR 0x610 读数为 PL1 72W / PL2 80W（后来手动改为 45W），但实际 package 功耗 25W。
-- 温度仅 67–69°C，不是热降频。
-- BIOS「系统性能模式 = 野兽模式」对 macOS 无效。
+## 最终方案 / Final solution
 
-## 排查过程 / What was tried
+### 1. ThinkBookPL kext — MCHBAR + MSR 功耗设置
 
-| 方法 | 结果 |
-|---|---|
-| VoltageShift 写 MSR 0x610（PL1/PL2=45W） | 写入成功，EC 仍限 25W |
-| MSR 0x64B cTDP 切 LEVEL2 | 写入成功，无持续效果 |
-| MSR 0x638 / 0x65C / 0x64F | 均非限制源 |
-| YogaSMC DYTC（`DYTCMode` = p / 0x12B001 / 0x12C001 / RESET） | 返回成功，PL1 不变 |
-| DSDT DPTF 门槛补丁（`And(DPTF,One)`→`And(ZZZZ,One)`） | 补丁加载，PL1 不变 |
-| 读取 EC（YogaSMC UserClient + SSDT-ECRW） | 成功；0x15=0x13、0x18=0x8B（已是野兽模式） |
-| Windows EC dump 对比（均衡 vs 野兽） | 只有 0x15/0x18 是模式位，0x8A–0x92 是电池遥测 |
-| 每秒重写 MSR | 无效 |
-| MCHBAR kext（写 0x59A0） | kext 无法注入（OC 对自定义 kext 的 C++ 构造支持问题） |
-| ACPI `_WAK` 包装 + SystemMemory 写 MCHBAR+0x59A0 | ACPI 写未生效 |
+派生自 [KSLengYu/LYLegionECMode](https://github.com/KSLengYu/LYLegionECMode)（MIT），去掉了 Legion 专有的 `GZFD.WMAA` 模式切换，固定目标 PL1/PL2 = **55 W**，并每秒重写：
 
-## 根因 / Root cause
+- `MCHBAR + 0x59A0`（先映射 `MCHBAR+0x5000` 区域）
+- `MSR 0x610`（PL1/PL2/Tau，与 MCHBAR 值一致）
 
-```
-MSR 0x648 (CONFIG_TDP_NOMINAL) = 25   ← 标称 TDP 被固件定为 25W
-Windows: Lenovo 驱动 + Intel DPTF → 通过未知 EC/PECI 握手 → 45W
-macOS: 无 DPTF 驱动 → EC 固件按 25W 执行，忽略 MSR/ACPI 写入
-```
+源码 / source: `tools/power-limit/ThinkBookPL/`，预编译 / prebuilt: `tools/power-limit/ThinkBookPL.kext`。
 
-- EC 模式寄存器（0x15/0x18）已是野兽模式，说明模式切换本身有效，但 **PL1 不由这些寄存器控制**。
-- MCHBAR/ACPI 写入未生效，说明 EC 可能通过 PECI 或内部策略直接限制 package power。
+状态查询 / status: `sysctl debug.legionec.status`（显示 `target 55/55 W`、`mchbar mapped`、`rewrites` 等）。
 
-## 结论 / Conclusion
+### 2. SSDT 触发 EC 性能命令
 
-- **软件层无解**：所有公开接口（MSR、EC、WMI、ACPI）都已尝试。
-- 继续需要：硬件级 EC/SMBus 抓包、移植 Intel DPTF 驱动、或逆向 EC 固件——均超出合理投入。
-- 日常使用：短时 45W（打开程序、切应用流畅），持续全核 25W（编译/渲染受限）。
+- `SSDT-ECRW.aml`：`RE1B` / `RECB` / `WE1B`（供 YogaSMC EC 读写），`WE1B(0x98)` 为特殊触发。
+- `SSDT-PERF.aml`：映射 `SMA2`/`ERAM`，`PERF` 方法执行 `ECCC(0x60,0xA0)` + `ITSM=4`。
+
+开机自动执行 / run at boot: LaunchDaemon `local.ecperf` 调用 `/usr/local/bin/ecwrite write 0x98 1`（RunAtLoad + 每 5 分钟重试）。
+源码 / sources: `tools/power-limit/SSDT-*.dsl`、`tools/power-limit/ecwrite.c`。
+
+### 3. CPUFriend — 关闭 HWP，解锁 4.5 GHz
+
+- `CPUFriend.kext` + `CPUFriendDataProvider.kext`
+- 数据基于当前 SMBIOS 的 `Mac-E1008331FDC96864.plist` 频率向量修改：`hwp = off`、`epp = 0x00`、`perf-bias = 0x00`。
+- 生成脚本 / generator: `tools/power-limit/make-cpufriend-data.py`（在本机运行，自动读取系统 plist 并生成 `CPUFriendDataProvider.kext`）。
+
+## 复现步骤 / Reproduction
+
+1. 安装 `ThinkBookPL.kext` 到 `EFI/OC/Kexts` 并在 `config.plist → Kernel → Add` 启用。
+2. 把 `SSDT-ECRW.aml`、`SSDT-PERF.aml` 加入 `ACPI/Add`，确保 `SSDT-ECRW` 里的 `WE1B` 钩子生效。
+3. 安装 `ecwrite` 和 LaunchDaemon（`tools/power-limit/install-power-limit.sh`）。
+4. 用 `make-cpufriend-data.py` 生成并安装 `CPUFriendDataProvider.kext`，与 `CPUFriend.kext` 一起加入 `Kernel → Add`（排在 Lilu 之后）。
+5. 重启，验证 / verify:
+   - `sysctl debug.legionec.status` → `target 55/55 W`
+   - `/var/log/ec-perf.log` 有写入记录
+   - 单线程测试 / single-thread test → `Core Max 4500 MHz`
+   - 16 线程满载 / 16-thread load → package ~50 W、2.7+ GHz、`Package Hot=0`
+
+## 注意 / Caveats
+
+- 改 CPU 电源管理后建议测试一次 S0ix 睡眠/唤醒与麦克风，确认未受影响。
+  *Retest S0ix sleep/wake and the microphone after changing CPU power management.*
+- `CPUFriendDataProvider` 派生自 Apple 的频率向量 plist：仓库附带生成结果，也提供生成脚本（`tools/power-limit/make-cpufriend-data.py`），可在本机重新生成。
+  *The data provider is derived from Apple's frequency-vector plist; the repo ships both the generated kext and the generator script.*
+- 55 W 下满载温度约 95 °C（风扇仍低速）。若想更凉，把 kext 中目标 PL 改回 45 W，或在 Windows 对比风扇曲线。
+  *At 55 W the package reaches ~95 °C with the low fan curve. Lower the target to 45 W if you prefer cooler operation.*
+- 不要用 `voltageshift` 读任意 MSR（缺少 #GP 保护）；本方案不需要它。
+  *Do not use voltageshift to read arbitrary MSRs; it lacks #GP protection. This solution does not need it.*
+- 已保留 `config.plist` 备份（`*.bak-*`）以便回退。
+  *config.plist backups (`*.bak-*`) are kept for rollback.*
 
 ## 参考 / References
 
-- YogaSMC issue #223（本机报告）：https://github.com/zhen-zen/YogaSMC/issues/223
-- throttled（Linux 固件功耗墙工具）：https://github.com/erpalma/throttled
-- Linux ideapad-laptop DYTC 实现：`drivers/platform/x86/lenovo/ideapad-laptop.c`
-- 同款机型评测（Windows 55W）：https://m.ithome.com/html/650870.htm
-
-## 当前状态 / Current state
-
-- 实验性改动已全部回退（`_WAK` 改名、SSDT-PL45、SSDT-ZZZZ、SSDT-ECRW、MCHBARPoke 均移除）。
-- 保留 YogaSMC（可用于 DYTC/EC 诊断）。
-- 归档日期：2026-11-23。
+- [KSLengYu/LYLegionECMode](https://github.com/KSLengYu/LYLegionECMode) — MCHBAR +0x59A0 PL 实现的参考
+- [OC-Little-Translated — Enabling CPU Power Management](https://github.com/5T33Z0/OC-Little-Translated/tree/main/01_Adding_missing_Devices_and_enabling_Features/CPU_Power_Management) — 12 代需要 SSDT-PLUG-ALT + Fake CPUID + CPUFriend
+- [acidanthera/CPUFriend](https://github.com/acidanthera/CPUFriend) / [CPUFriendFriend](https://github.com/corpnewt/CPUFriendFriend)
+- [erpalma/throttled](https://github.com/erpalma/throttled) — RAPL/MCHBAR 寄存器位置参考

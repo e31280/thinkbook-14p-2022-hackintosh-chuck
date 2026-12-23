@@ -1,5 +1,7 @@
 # ThinkBook 14+ 2022（i5-12500H）黑苹果记录 — macOS 26 Tahoe + WhateverXe
 
+> 更新 / Updated：2026-12-22 — CPU 功耗墙与睿频上限已解决（见 docs/cpu-power-limit.md）
+
 > 记录日期：2026-11-13
 > 结果：**可用**（内屏 2880×1800@90Hz + Metal 2 + 亮度 + 声音 + Wi-Fi + 合盖锁屏/关机）
 > 不可用：蓝牙、S3 睡眠
@@ -294,19 +296,19 @@ WEX 下显示器睡眠会挂死。合盖本身关屏没问题，是这条命令�
 
 ---
 
-## CPU 功耗墙（25W → 45W）
+## CPU 功耗墙与睿频上限（已解决 / Solved，2026-12-22）
 
-macOS 下持续全核被 EC 限制在 25W（约 1.2GHz），Windows 性能模式可到 4GHz。用 **VoltageShift** 通过 MSR 改写 PL1/PL2，并用 LaunchDaemon 每分钟重新应用，避免被 EC 重置。
+macOS 下持续功耗曾被 EC 限制在 25 W、单核被锁 3.5 GHz。最终方案（2026-12-22）：
 
-修复后全核平均 **2.6GHz**、功耗 45–50W、温度 84°C。详见 [docs/cpu-power.md](docs/cpu-power.md)。
+1. **ThinkBookPL kext** → 写 `MCHBAR+0x59A0` 与 MSR 0x610，PL1/PL2 = 55 W
+2. **开机触发 EC 性能命令** `ECCC(0x60,0xA0)`（SSDT-PERF + LaunchDaemon）
+3. **CPUFriend 数据**（`hwp=off`）→ XCPM 改用 P-State，解锁单核 4.5 GHz
 
-> 尝试过通过 ACPI/EC 调用 Lenovo 性能模式（DSDT 中的 `ECCC(0x60,0xA0)`），但 `_INI` 阶段 EC 未就绪、且会导致触控板失效，已放弃。
+结果 / Results：持续 **~50 W**、全核 **~2.76 GHz**、单核 **4.5 GHz**（16 线程 60 s 测试）。
+文件 / Files：`tools/power-limit/`；文档 / Docs：[docs/cpu-power-limit.md](docs/cpu-power-limit.md)。
 
-## CPU 持续功耗墙（25W）
-
-macOS 下持续全核被 EC 限制在 25W（约 1.2GHz），短时 PL2 可到 45W/2.7GHz。Windows 野兽模式可 45W 持续。
-已尝试 MSR、cTDP、EC 寄存器、DYTC、DSDT 补丁、MCHBAR（kext/ACPI）等全部路径，确认 **EC 固件层无软件解**。
-详见 [docs/cpu-power-limit.md](docs/cpu-power-limit.md)。
+> 2026-11-23 曾误判为「EC 固件层无解」，已更正；旧文 [docs/cpu-power.md](docs/cpu-power.md) 已废弃。
+> The 2026-11-23 "EC firmware, unsolvable" conclusion was wrong and is corrected here.
 
 ## 内置麦克风（已解决）
 
