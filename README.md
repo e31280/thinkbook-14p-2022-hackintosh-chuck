@@ -368,13 +368,14 @@ SOF 固件在 DSP 上启动，DMIC 作为 CoreAudio 输入设备出现，录音/
 - 尝试 one-key-hidpi 写 `/Library/Displays/.../Overrides` 的方案在 macOS 26 上**无效**
 - 需要更多档位只能用 BetterDisplay 之类的运行时工具
 
-### 7.6 摄像头（不支持）
+### 7.6 摄像头（已解决）
 
-- 硬件为 **Bison UVC**（Windows 硬件 ID `USB\VID_5986&PID_2146&MI_00`），ACPI 有 `IPU0@50000`（Intel IPU）与 `RCAM/RCIR` 节点
-- USB 端口存在且已上电（port 10 / location 6，类型 255 内置），但 macOS **总线上枚举不出设备**，`SPCameraDataType` 为空
-- 对照实验：禁用 USBMap 无效；安装 IOElectrify（USB 供电注入）无效（老 kext 在 macOS 26 不加载）
-- 判断：摄像头模块的上电/数据路由由 Intel IPU/EC 控制，Windows 侧有驱动完成初始化，macOS 无对应驱动 → **不支持**
-- 替代方案：USB 外接摄像头
+- 硬件：**Bison/Sunplus UVC 复合设备** `USB\VID_5986&PID_2146`（MI_00 RGB / MI_02 IR / MI_04 APP Mode），**不是 MIPI/IPU**
+- Windows 位置：`Port_#0006`、`ACPI XHCI.RHUB.HS06` → 相机在 **USB port 6**
+- 根因：`USBMap.kext` 的 **`model` 键**写的是 `iMacPro1,1`，本机 SMBIOS 是 `MacBookPro16,1` → IOKit 匹配失败，**端口映射从未生效**（controller 上没有 `port-count`，端口 6 没被创建）
+- 修复：`model` 改为 `MacBookPro16,1`，并给每个端口补上 Tahoe 新键 `usb-port-type`（Number）与 `usb-port-number`（Data）；保留原生 `AppleUSBHostMergeProperties`
+- 结果：`HS01..HS07` 全部出现，`Integrated Camera`（UVC 22918/8518 = 0x5986:0x2146）可用，Photo Booth 正常
+- 详见 [docs/camera.md](docs/camera.md)
 
 ### 7.6 启动速度
 
