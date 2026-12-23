@@ -20,6 +20,7 @@ python3 tools/validate-stable-efi.py
 ## 重要事项
 
 - WhateverXe 必须使用仓库中的 patched 0.8.7。不要换成通用 0.9.0。
+- 当前分支加入了 S0ix Deep Idle 实验路径，使用 `S0ixStandby.kext`、`SSDT-DEEPIDLE.aml` 和 `-wex-d13-sleep-wells`。
 - `-wex-panel-only` 只验证内屏路径，HDMI 和 USB-C 视频输出没有纳入稳定承诺。
 - 使用前必须在 `EFI/OC/config.plist` 中填入自己的 SMBIOS。仓库配置使用的是占位符。
 - WhateverXe Graphics 安装包没有提交到仓库，需要单独安装匹配版本的 `WhateverXe-Graphics-0.4.6.pkg`。

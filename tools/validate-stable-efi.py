@@ -22,6 +22,7 @@ REQUIRED_KEXTS = {
     "VoodooI2C.kext",
     "VoodooI2CHID.kext",
     "VoodooPS2Controller.kext",
+    "S0ixStandby.kext",
 }
 REQUIRED_ARGS = {
     "-allow3d",
@@ -31,6 +32,11 @@ REQUIRED_ARGS = {
     "revpatch=cpuname",
     "revcpu=1",
     "revcpuname=i5-12500H",
+    "-wex-d13-sleep-wells",
+    "-s0ixd3",
+    "-s0ixwifipm",
+    "-s0ixhdapm",
+    "s0ixhdapg=0",
 }
 
 def fail(message: str) -> None:
@@ -103,6 +109,8 @@ def main() -> int:
     wex_info = plistlib.loads((ROOT / "EFI/OC/Kexts/WhateverXe.kext/Contents/Info.plist").read_bytes())
     if wex_info.get("CFBundleShortVersionString") != "0.8.7":
         fail("WhateverXe is not the verified 0.8.7 build")
+    if "-wex-d13-sleep-wells" not in args:
+        fail("stable config does not enable Display13 sleep-wells patch")
     i2c_info = plistlib.loads((ROOT / "EFI/OC/Kexts/VoodooI2C.kext/Contents/Info.plist").read_bytes())
     match = i2c_info.get("IOKitPersonalities", {}).get("VoodooI2CPCILakeController", {}).get("IOPCIMatch", "")
     if "0x51e88086&0xfffcffff" not in match.lower():

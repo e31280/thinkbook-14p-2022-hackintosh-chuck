@@ -36,7 +36,7 @@ updated: 2026-12-23
 - ELAN0662 触摸板
 - 内置键盘和基本 OpenCore 启动
 
-本仓库没有把 HDMI、USB-C 外接显示器和系统睡眠唤醒列入稳定承诺。`-wex-panel-only` 会主动只走内屏路径。需要排障时请使用 Git 上一个已知可用提交或先前备份的 EFI。
+HDMI、USB-C 外接显示器仍不在验证范围。系统睡眠现在改走 S0ix Deep Idle，不能把它等同于已完成的长期稳定验证。`-wex-panel-only` 会主动只走内屏路径。
 
 ## 图形加速方案
 
@@ -66,6 +66,8 @@ framebuffer-stolenmem    = 0000C003
 `0000C003` 对应 60 MB DVMT。`AMFIAnchor.kext`、`AMFIAnchorInjector.kext` 和 `AMFIPass.kext` 必须保留，`csr-active-config` 使用 `03080000`。
 
 WhateverXe Graphics 安装包没有放进仓库。需要完整图形用户空间时，单独安装与当前 WhateverXe 版本匹配的 `WhateverXe-Graphics-0.4.6.pkg`，不要把安装包提交到 Git。
+
+系统睡眠实验还加入 `S0ixStandby.kext` 和 `SSDT-DEEPIDLE.aml`，并启用 `-wex-d13-sleep-wells`。这条路径需要在实机上验证唤醒。
 
 ## 触摸板方案
 
@@ -107,6 +109,16 @@ RTL8852BE 使用 `AirPort_RTW89.kext`。OpenCore 中的加载顺序已经固定�
 3. 在 `EFI/OC/config.plist` 中填入自己的 SMBIOS。
 4. 用 `python3 tools/validate-stable-efi.py` 检查配置和文件路径。
 5. 重启后从 OpenCore 选择 macOS。
+
+## 睡眠验证
+
+进入系统后确认 `IOPMDeepIdleSupported = Yes`，然后测试短时间睡眠和唤醒。若仍黑屏，先用 Git 上一个稳定提交恢复 EFI。
+
+```bash
+ioreg -rd1 -c IOPMrootDomain | grep IOPMDeepIdleSupported
+kmutil showloaded | grep S0ixStandby
+pmset -g log | grep -E "Entering Sleep|Wake|Failure"
+```
 
 ## 验证命令
 

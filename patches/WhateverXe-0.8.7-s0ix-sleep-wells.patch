@@ -1,0 +1,871 @@
+commit f30ed53628d5732f1af9a31f874d8e95b75cd48d
+Author:     Mr.Runner <coolchen112@gmail.com>
+AuthorDate: Sat Dec 5 15:17:55 2026 +0800
+Commit:     Mr.Runner <coolchen112@gmail.com>
+CommitDate: Sat Dec 5 15:17:55 2026 +0800
+
+    Display13: add opt-in sleep power-well release, DC9 restore, and 2-slice Planar DBUF wake fix
+
+diff --git a/WhateverXe/kern_display13_dbuf.hpp b/WhateverXe/kern_display13_dbuf.hpp
+index 1706ac5..d12e055 100644
+--- a/WhateverXe/kern_display13_dbuf.hpp
++++ b/WhateverXe/kern_display13_dbuf.hpp
+@@ -503,7 +503,7 @@ template<class IO> Status detach(IO &io,State &s,unsigned index) {
+ }
+ // Global display-engine/clock teardown still proves every powered bank is
+ // stopped, including unbound/foreign consumers. No per-pipe ACK substitutes it.
+-template<class IO> Status stop(IO &io,State &s) {
++template<class IO> Status stop(IO &io,State &s,bool releaseInitial=false) {
+     if(s.faulted)return Status::Faulted;
+     if(!s.begun)return Status::Unavailable;
+     if(s.updating)return fail(s,Status::Conflict);
+@@ -525,14 +525,41 @@ template<class IO> Status stop(IO &io,State &s) {
+     const auto captured=captureCredits(io,s);if(captured!=Status::Complete)return captured;
+     PipeAllocation old[3];
+     for(unsigned p=0;p<3;++p) {old[p]=s.pipe[p];s.pipe[p].consumers=s.pipe[p].unretired=0;s.pipe[p].heldPrimary=s.pipe[p].heldCursor={};}
++    const auto oldInitial=s.initialRequests,oldOwned=s.owned;
++    if(releaseInitial && s.initialRequests) {
++        for(unsigned i=0;i<4;++i) {
++            const auto bit=1U<<i;
++            if(!(s.initialRequests&bit))continue;
++            const auto value=io.read(regs[i]);
++            if(value==UINT32_MAX) {s.owned=oldOwned;for(unsigned p=0;p<3;++p)s.pipe[p]=old[p];syncMasks(s);return fail(s,Status::Readback);}
++            if(value&Request)s.owned|=bit;
++        }
++        s.initialRequests=0;
++    }
+     syncMasks(s);const auto result=power(io,s,0,0);
+-    if(result!=Status::Complete) {for(unsigned p=0;p<3;++p)s.pipe[p]=old[p];syncMasks(s);}
++    if(result!=Status::Complete) {s.initialRequests=oldInitial;s.owned=oldOwned;for(unsigned p=0;p<3;++p)s.pipe[p]=old[p];syncMasks(s);}
+     return result;
+ }
+ // Core preparePrimary accepts ABSOLUTE blocks and an inclusive end.
+ // The native adapter converts its relative ABI before calling this. Reserve before the
+ // native write and keep each old range until that same pipe's frame ACK.
+ // Per-pipe transactions can coexist; shared power IO remains caller-serialized.
++// Donor AppleIntelPlane::setupPlanarSurfaceDBUF() hardcodes Tiger Lake's
++// 1-slice Pipe A RGB allocation (0x03FF0028 or 0x02A90028, S0 only). On
++// Display 13 (ADL-P/RPL-P), shrinking Pipe A to S0-only after DC9 sleep lets
++// retire() power off DBUF_CTL_S1 (0x44FE8), causing 64px vertical stripes on
++// high-bandwidth panels (e.g. 3200x2000@120Hz). Keep Pipe A on its planned
++// 2-slice Display 13 allocation (0x07FF0028) for pure RGB (non-planar) writes.
++inline uint32_t upgradePlanarPrimaryRaw(const State &s,unsigned pipe,uint32_t raw,uint32_t planarPlane6Raw) {
++    if(pipe!=0 || s.joined || planarPlane6Raw!=0)return raw;
++    if((raw&0xFFFU)!=40U || ((raw>>16)&0xFFFU)>=2047U)return raw;
++    const auto plan=plannedLayout(s.capacity ? s.capacity : s.selected,pipe);
++    if(plan.status!=Status::Complete || !valid(plan.primary))return raw;
++    if(overlap(plan.primary,s.pipe[pipe].cursor) || overlapsOther(s,pipe,plan.primary))return raw;
++    const auto planRaw=hardwareRaw(s,pipe,plan.primary);
++    if(planRaw==UINT32_MAX || planRaw<=raw)return raw;
++    return planRaw;
++}
+ template<class IO> Status preparePrimary(IO &io,State &s,uint32_t start,uint32_t end,unsigned index=0) {
+     if(s.faulted)return Status::Faulted;
+     if(!s.begun || index>=3 || !(s.selected&(1U<<index)))return Status::Unavailable;
+diff --git a/WhateverXe/kern_display13_power.hpp b/WhateverXe/kern_display13_power.hpp
+index c86ce5f..26ab39d 100644
+--- a/WhateverXe/kern_display13_power.hpp
++++ b/WhateverXe/kern_display13_power.hpp
+@@ -130,17 +130,30 @@ template<class IO> Status wait(IO &io, uint32_t reg, uint32_t mask, unsigned tim
+     }
+ }
+ 
+-// Clear only our request; state may remain on for a BIOS/DMC/KVMR/debug
++// Clear only our request by default; state may remain on for a BIOS/DMC/KVMR/debug
+ // requester. A posting read proves request release, not hardware shutdown.
+-template<class IO> Status clear(IO &io, State &s, unsigned d, Result &r) {
++// Opt-in includeBorrowed (system sleep) also clears inherited driver requests and
++// polls up to 1 ms for well disable, reporting forcedOn if another requester holds it.
++template<class IO> Status clear(IO &io, State &s, unsigned d, Result &r, bool includeBorrowed = false) {
+     const uint32_t mask = 1U << d, reg = control(d), req = request(d);
+-    if (!(s.owned & mask)) return Status::Complete;
++    const bool owned = (s.owned & mask) != 0;
++    const bool borrowed = includeBorrowed && (s.borrowed & mask) != 0;
++    if (!owned && !borrowed) return Status::Complete;
+     uint32_t value;
+     if (!valid(io, reg, value)) return Status::Unavailable;
+-    if (value & req) { io.write(reg, value & ~req); ++r.writes; }
++    bool cleared = false;
++    if (value & req) { io.write(reg, value & ~req); ++r.writes; cleared = true; }
+     if (!valid(io, reg, value)) return Status::Unavailable;
+     if (value & req) return Status::ReleaseFailed;
+     s.owned &= ~mask;
++    if (borrowed) s.borrowed &= ~mask;
++    if (includeBorrowed && cleared && (value & enabled(d))) {
++        for (unsigned us = 0; us < 1000; ++us) {
++            io.delayUs(1);
++            if (!valid(io, reg, value)) return Status::Unavailable;
++            if (!(value & enabled(d))) break;
++        }
++    }
+     if (value & enabled(d)) r.forcedOn |= mask;
+     return Status::Complete;
+ }
+@@ -272,7 +285,7 @@ template<class IO> Result release(IO &io, State &s, Lease &lease) {
+ // Native override(false) temporarily removes physical requests without
+ // changing logical get/put counts. Caller proves all affected users and IRQs
+ // quiescent. Predecessor requests remain borrowed; only our requests are cut.
+-template<class IO> Result suspend(IO &io,State &s) {
++template<class IO> Result suspend(IO &io,State &s,bool releaseBorrowed=false) {
+     Result r;
+     if(!s.ready || s.faulted)return r;
+     if(s.suspended) {r.status=Status::Complete;return r;}
+@@ -288,7 +301,7 @@ template<class IO> Result suspend(IO &io,State &s) {
+     }
+     for(unsigned d=Count;d-- >0;) {
+         r.domain=d;
+-        r.status=clear(io,s,d,r);
++        r.status=clear(io,s,d,r,releaseBorrowed);
+         if(r.status!=Status::Complete) {s.faulted=true;return r;}
+     }
+     s.suspended=true;r.status=Status::Complete;r.domain=Count;return r;
+diff --git a/WhateverXe/kern_display13_power_bridge.hpp b/WhateverXe/kern_display13_power_bridge.hpp
+index ce5f057..152523c 100644
+--- a/WhateverXe/kern_display13_power_bridge.hpp
++++ b/WhateverXe/kern_display13_power_bridge.hpp
+@@ -79,9 +79,9 @@ struct NativeBridge {
+         if(port>=7 || !auxCommands[port])return false;
+         const bool ready=auxHeld(io,port);--auxCommands[port];return ready;
+     }
+-    template<class IO> Result suspend(IO &io) {
++    template<class IO> Result suspend(IO &io,bool releaseBorrowed=false) {
+         if(auxBusy())return {};
+-        return Display13Power::suspend(io,state);
++        return Display13Power::suspend(io,state,releaseBorrowed);
+     }
+ 
+     // Require the native resource leases, not merely another consumer's
+diff --git a/WhateverXe/kern_display13_sleep_wells.hpp b/WhateverXe/kern_display13_sleep_wells.hpp
+new file mode 100644
+index 0000000..61d6eca
+--- /dev/null
++++ b/WhateverXe/kern_display13_sleep_wells.hpp
+@@ -0,0 +1,186 @@
++// Opt-in (-wex-d13-sleep-wells) DC9 exit and cold-sleep display register guard
++// for Display 13 (ADL-P/RPL-P). Snapshots live pre-sleep AON/Combo PHY A and
++// PW1-domain registers, clears DC_STATE_EN[3] (DC9) and waits for PG0 fuse
++// before Display13Power::restore(), and restores only fields actually lost.
++#ifndef kern_display13_sleep_wells_hpp
++#define kern_display13_sleep_wells_hpp
++#include <stdint.h>
++
++namespace Display13SleepWells {
++
++struct Field {
++    uint32_t reg;
++    uint32_t mask;
++};
++
++static constexpr uint32_t RegDCStateEn = 0x45504;
++static constexpr uint32_t BitDC9 = 1U << 3;
++static constexpr uint32_t RegFuses = 0x42000;
++static constexpr uint32_t BitPG0Fuse = 1U << 27;
++static constexpr uint32_t RegPwrWellCtl1 = 0x45400;
++static constexpr uint32_t RegPwrWellCtl2 = 0x45404;
++static constexpr uint32_t RegPwrWellAux2 = 0x45444;
++static constexpr uint32_t RegPwrWellDdi2 = 0x45454;
++static constexpr uint32_t DbufRegs[4] = {0x45008, 0x44FE8, 0x44300, 0x44304};
++static constexpr unsigned PG0TimeoutUs = 5000;
++
++// AON / PG0-domain fields restored after clearing DC9 + PG0 fuse ready, before PW1.
++// Order follows Linux i915 icl_display_core_init / intel_combo_phy_init:
++// NDE_RSTWRN_OPT -> RAWCLK_FREQ -> PHY_MISC_A -> PORT_COMP_DW* -> PORT_CL_DW5.
++static constexpr Field PreFields[] = {
++    {0x46408, 1U << 4},       // NDE_RSTWRN_OPT: RST_PCH_HANDSHAKE_ENABLE
++    {0xC6204, 0xFFFFFFFFU},   // RAWCLK_FREQ
++    {0x64C00, 1U << 23},      // PHY_MISC_A: ICL_PHY_MISC_DE_IO_COMP_PWR_DOWN
++    {0x162104, 0x00FF00FFU},  // PORT_COMP_DW1_A
++    {0x162124, 0xFFFFFFFFU},  // PORT_COMP_DW9_A
++    {0x162128, 0xFFFFFFFFU},  // PORT_COMP_DW10_A
++    {0x162120, 1U << 24},     // PORT_COMP_DW8_A: IREFGEN
++    {0x162100, 1U << 31},     // PORT_COMP_DW0_A: COMP_INIT
++    {0x162014, 1U << 4},      // PORT_CL_DW5_A: SUS_CLOCK_CONFIG
++};
++static constexpr unsigned PreCount = sizeof(PreFields) / sizeof(PreFields[0]);
++
++// PW1-domain fields restored once PW1 is on, before DBUF resume.
++static constexpr Field PostFields[] = {
++    {0x45038, 0xFFFFFFFFU},   // MBUS_ABOX_CTL
++    {0x45048, 0xFFFFFFFFU},   // MBUS_ABOX1_CTL
++    {0x4504C, 0xFFFFFFFFU},   // MBUS_ABOX2_CTL
++    {0x46430, 1U << 13},      // CLKGATE_DIS_MISC
++};
++static constexpr unsigned PostCount = sizeof(PostFields) / sizeof(PostFields[0]);
++
++// Strict MMIO write allowlist for the sleep-well adapter: only DC_STATE_EN
++// and the captured AON/Combo PHY A/PW1 recovery registers may be written.
++inline bool writableRegister(uint32_t reg) {
++    if (reg == RegDCStateEn) return true;
++    for (unsigned i = 0; i < PreCount; ++i)
++        if (PreFields[i].reg == reg) return true;
++    for (unsigned i = 0; i < PostCount; ++i)
++        if (PostFields[i].reg == reg) return true;
++    return false;
++}
++
++struct State {
++    bool saved {};
++    uint32_t preSaved[PreCount] {};
++    uint32_t postSaved[PostCount] {};
++    uint64_t suspendCount {};
++    uint64_t preWakeCount {};
++    uint64_t dc9ClearedCount {};
++    uint64_t pg0TimeoutCount {};
++    uint32_t lastPg0WaitUs {};
++    uint32_t lastPreRestoredMask {};
++    uint32_t lastPostRestoredMask {};
++    uint32_t lastSuspendCtl1 {};
++    uint32_t lastSuspendCtl2 {};
++    uint32_t lastSuspendDdi2 {};
++    uint32_t lastSuspendAux2 {};
++    uint32_t lastSuspendDbufMask {};
++    uint32_t lastWakeDcStateBefore {};
++    uint32_t lastWakeCtl2Before {};
++    uint32_t lastWakeFusesAfter {};
++};
++
++template <class IO>
++bool capture(IO &io, State &s) {
++    if (s.saved) return true;
++    uint32_t pre[PreCount] {};
++    uint32_t post[PostCount] {};
++    const uint32_t wells = io.read(RegPwrWellCtl2);
++    if (wells == UINT32_MAX || !(wells & 1U)) return false;
++    for (unsigned i = 0; i < PreCount; ++i) {
++        const uint32_t v = io.read(PreFields[i].reg);
++        if (v == UINT32_MAX) return false;
++        pre[i] = v & PreFields[i].mask;
++    }
++    for (unsigned i = 0; i < PostCount; ++i) {
++        const uint32_t v = io.read(PostFields[i].reg);
++        if (v == UINT32_MAX) return false;
++        post[i] = v & PostFields[i].mask;
++    }
++    for (unsigned i = 0; i < PreCount; ++i) s.preSaved[i] = pre[i];
++    for (unsigned i = 0; i < PostCount; ++i) s.postSaved[i] = post[i];
++    s.saved = true;
++    return true;
++}
++
++template <class IO>
++void noteSuspend(IO &io, State &s) {
++    ++s.suspendCount;
++    s.lastSuspendCtl1 = io.read(RegPwrWellCtl1);
++    s.lastSuspendCtl2 = io.read(RegPwrWellCtl2);
++    s.lastSuspendDdi2 = io.read(RegPwrWellDdi2);
++    s.lastSuspendAux2 = io.read(RegPwrWellAux2);
++    uint32_t mask = 0;
++    for (unsigned i = 0; i < 4; ++i) {
++        const uint32_t v = io.read(DbufRegs[i]);
++        if (v != UINT32_MAX) {
++            if (v & (1U << 31)) mask |= (1U << i);
++            if (v & (1U << 30)) mask |= (1U << (i + 4));
++        }
++    }
++    s.lastSuspendDbufMask = mask;
++}
++
++template <class IO>
++bool preRestore(IO &io, State &s) {
++    ++s.preWakeCount;
++    const uint32_t dc = io.read(RegDCStateEn);
++    s.lastWakeDcStateBefore = dc;
++    s.lastWakeCtl2Before = io.read(RegPwrWellCtl2);
++    if (dc != UINT32_MAX && (dc & BitDC9)) {
++        io.write(RegDCStateEn, dc & ~BitDC9);
++        (void)io.read(RegDCStateEn);
++        ++s.dc9ClearedCount;
++    }
++    unsigned waited = 0;
++    uint32_t fuses = io.read(RegFuses);
++    while (fuses != UINT32_MAX && !(fuses & BitPG0Fuse) && waited < PG0TimeoutUs) {
++        io.delayUs(1);
++        ++waited;
++        fuses = io.read(RegFuses);
++    }
++    s.lastPg0WaitUs = waited;
++    s.lastWakeFusesAfter = fuses;
++    if (fuses == UINT32_MAX || !(fuses & BitPG0Fuse)) {
++        ++s.pg0TimeoutCount;
++        return false;
++    }
++    uint32_t restoredMask = 0;
++    if (s.saved) {
++        for (unsigned i = 0; i < PreCount; ++i) {
++            const uint32_t cur = io.read(PreFields[i].reg);
++            if (cur == UINT32_MAX) continue;
++            if ((cur & PreFields[i].mask) != s.preSaved[i]) {
++                const uint32_t next = (cur & ~PreFields[i].mask) | s.preSaved[i];
++                io.write(PreFields[i].reg, next);
++                (void)io.read(PreFields[i].reg);
++                restoredMask |= (1U << i);
++            }
++        }
++    }
++    s.lastPreRestoredMask = restoredMask;
++    return true;
++}
++
++template <class IO>
++void postRestore(IO &io, State &s) {
++    if (!s.saved) return;
++    const uint32_t wells = io.read(RegPwrWellCtl2);
++    if (wells == UINT32_MAX || !(wells & 1U)) return;
++    uint32_t restoredMask = 0;
++    for (unsigned i = 0; i < PostCount; ++i) {
++        const uint32_t cur = io.read(PostFields[i].reg);
++        if (cur == UINT32_MAX) continue;
++        if ((cur & PostFields[i].mask) != s.postSaved[i]) {
++            const uint32_t next = (cur & ~PostFields[i].mask) | s.postSaved[i];
++            io.write(PostFields[i].reg, next);
++            (void)io.read(PostFields[i].reg);
++            restoredMask |= (1U << i);
++        }
++    }
++    s.lastPostRestoredMask = restoredMask;
++}
++
++}  // namespace Display13SleepWells
++#endif
+diff --git a/WhateverXe/kern_xe.cpp b/WhateverXe/kern_xe.cpp
+index f3988c2..f83baf1 100644
+--- a/WhateverXe/kern_xe.cpp
++++ b/WhateverXe/kern_xe.cpp
+@@ -45,6 +45,7 @@
+ #include "kern_tgl_gmbus.hpp"
+ #include "kern_alderlake_n_gpu.hpp"
+ #include "kern_display13_fb_memory.hpp"
++#include "kern_display13_sleep_wells.hpp"
+ #include "kern_display13_handoff.hpp"
+ #include "kern_tgl_edp_handoff.hpp"
+ 
+@@ -4856,6 +4857,8 @@ struct Display13FBPowerContext {
+     Display13WM::Latency latency;
+     bool watermarkFaulted {};
+     bool engineEnabled {};
++    bool sleepWells {};
++    Display13SleepWells::State sleepWellsState;
+     // Shared reset generation; output callbacks consume it independently.
+     uint32_t restoreEpoch {};
+     bool restorePending {};
+@@ -5152,6 +5155,20 @@ static bool display13TCHealthyAUX(IOMemoryMap *map,unsigned tc) {
+     Display13FBTCAuxIO io{map,tc};bool healthy=false;
+     return Display13TC::Aux::health(io,tc,healthy).status==Display13TC::Status::Complete && healthy;
+ }
++// Sleep-well adapter may write only DC_STATE_EN and the captured AON/Combo PHY A/PW1
++// recovery fields. Do not broaden Display13FBPowerIO's three power-well writes.
++struct Display13FBSleepWellsIO {
++ IOMemoryMap *map;
++ uint32_t read(uint32_t r) const {
++  if(!map || !map->getVirtualAddress() || map->getLength()!=0x1000000 || (r&3) || r>=0x1000000)return UINT32_MAX;
++  return *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+r);
++ }
++ void write(uint32_t r,uint32_t v) {
++  if(!map || !map->getVirtualAddress() || map->getLength()!=0x1000000 || !Display13SleepWells::writableRegister(r))return;
++  *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+r)=v;
++ }
++ void delayUs(unsigned us) { IODelay(us); }
++};
+ struct Display13FBPowerIO {
+     bool tcAuxSupported(){return display13TCAuxSupported();}
+     bool prepareTCAux(unsigned tc){return display13TCPrepareAUX(map,tc);}
+@@ -6912,6 +6929,10 @@ bool XE::wrapAlderLakeNGetOSInformation(IOService *controller) {
+ 	s->adlnTopologyController=controller;
+  s->tglObservationController=controller;
+  display13FBPower.panel={};display13FBPower.panelFaulted=false;resetPanelDepth();
++ display13FBPower.sleepWells=checkKernelArgument("-wex-d13-sleep-wells");
++ display13FBPower.sleepWellsState={};
++ if(display13FBPower.sleepWells)
++  IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13SleepWellsReady",true);
+ 	controller->setProperty("N97FBConnectorPolicy",copy+0x20,24*Display13FBTopology::Ports);
+ 	controller->setProperty("N97FBDMCPolicy",dcPolicy,sizeof(dcPolicy));
+ 	return true;
+@@ -10566,6 +10587,7 @@ bool XE::enableDisplay13EngineLocked(void *power) {
+ 	if(callbackXE->display13FBEngineEnableHookReady && c.bridge.begun && !c.bridge.state.faulted &&
+ 		!c.bridge.state.suspended && acquired.status==Display13Power::Status::Complete && clockReady && !c.clockFaulted && clock.status==Display13Clock::Status::Complete &&
+ 		Display13Power::objectAssociations(power,0x80,c.controller,0x1C20)) {
++		if(c.sleepWells) {Display13FBSleepWellsIO swIO {c.map};Display13SleepWells::postRestore(swIO,c.sleepWellsState);}
+ 		Display13FBDBUFIO io {c.map};
+ 		status=Display13DBUF::begin(io,c.dbuf,__builtin_popcount(callbackXE->adlnOutputWiring.selected())>=3 ? 7U : 0U,c.transcoders);
+ 		if(status==Display13DBUF::Status::Complete) {
+@@ -10652,11 +10674,15 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
+ 	else if(callbackXE->display13FBLifecycleHooksReady && c.bridge.begun && !c.bridge.state.faulted &&
+ 		!c.bridge.state.suspended && !c.bridge.auxBusy() && !c.clockFaulted && !Display13WM::busyPipes(c.pipe) && !c.dbuf.updating &&
+ 		Display13Power::objectAssociations(power,0x80,c.controller,0x1C20)) {
+-		if(!c.engineEnabled && c.clockStopped && !c.engine.domains)status=Display13DBUF::Status::Complete;
+-		else {
++		if(!c.engineEnabled && c.clockStopped && !c.engine.domains) {
++			if(systemSuspend && c.sleepWells && c.dbuf.begun && (c.dbuf.initialRequests || c.dbuf.requested)) {
++				if(ensureGate()) {Display13FBDBUFIO io {c.map};status=Display13DBUF::stop(io,c.dbuf,true);}
++				else status=Display13DBUF::Status::Conflict;
++			} else status=Display13DBUF::Status::Complete;
++		} else {
+ 			Display13FBClockGuard guard;
+ 			if(ensureGate() && adlnBeginClockGuard(guard)) {
+-				Display13FBDBUFIO io {c.map};status=Display13DBUF::stop(io,c.dbuf);
++				Display13FBDBUFIO io {c.map};status=Display13DBUF::stop(io,c.dbuf,c.sleepWells);
+ 				if(status==Display13DBUF::Status::Complete) {
+ 					Display13FBClockIO clockIO {c.map};clock=Display13Clock::stop(clockIO,{true,false,0},display13ClockVariant());
+ 					if(clock.status!=Display13Clock::ChangeStatus::Complete) {status=Display13DBUF::Status::Power;adlnFault(c.clockFaulted,__LINE__);}
+@@ -10692,7 +10718,7 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
+ 					}
+ 				}
+                 if(status==Display13DBUF::Status::Complete)c.engineEnabled=false;
+-                if(!systemSuspend && status==Display13DBUF::Status::Complete && c.bridge.bootAdopted && (c.bridge.state.borrowed&1) &&
++                if(!systemSuspend && status==Display13DBUF::Status::Complete && c.bridge.bootAdopted && ((c.bridge.state.borrowed|c.bridge.state.owned)&1) &&
+                     (dual || (c.pipe[0].memoryFramebuffer && !Display13FBMemory::field<uint8_t>(c.pipe[0].memoryFramebuffer,0x1E0))))restoreHPD();
+ 
+ 				adlnEndClockGuard(guard,status!=Display13DBUF::Status::Complete && !clock.writes && !c.clockStopped);
+@@ -10702,7 +10728,7 @@ void XE::stopDisplay13Engine(void *power,bool systemSuspend) {
+     // A repeated native IRQ disable can precede an idempotent engine stop.
+     // Revalidate/re-arm HPD even when no shared resource mutation was needed.
+     if(!systemSuspend && dual && status==Display13DBUF::Status::Complete && !hotplug[0] && !c.bridge.state.suspended &&
+-       c.bridge.bootAdopted && (c.bridge.state.borrowed&1) && c.clockStopped && !c.engine.domains)restoreHPD();
++       c.bridge.bootAdopted && ((c.bridge.state.borrowed|c.bridge.state.owned)&1) && c.clockStopped && !c.engine.domains)restoreHPD();
+ 
+ 	if(status==Display13DBUF::Status::Complete)c.engineEnabled=false;
+ 	else if(c.dbuf.faulted || c.clockFaulted || released.writes || clock.writes)adlnFault(c.bridge.state.faulted,__LINE__);
+@@ -10728,6 +10754,13 @@ void XE::wrapAlderLakeNPowerOverride(void *power,bool enable) {
+ 		finishDisplay13TCShutdown(c.controller);
+ 	// override(true) is only reached by the donor's simulator backend; our
+ 	// physical object has simulator=0. Do not force unrelated DDI/AUX domains.
++	if(!enable && c.sleepWells) {
++		IOLockLock(c.lock);
++		if(!c.sleepWellsState.saved) {
++			Display13FBSleepWellsIO swIO {c.map};Display13SleepWells::capture(swIO,c.sleepWellsState);
++		}
++		IOLockUnlock(c.lock);
++	}
+ 	if(!enable)stopDisplay13Engine(power,true);
+ 	uint64_t record[32] {},suspendIRQ[24] {};Display13Power::Result result;
+ 	IOWorkLoop *acquiredGate=nullptr;IOLockLock(c.lock);
+@@ -10768,7 +10801,13 @@ void XE::wrapAlderLakeNPowerOverride(void *power,bool enable) {
+ 				IOSimpleLockUnlockEnableInterrupt(irq.lock,saved);
+ 			}
+ 			suspendIRQ[17]=quiet;suspendIRQ[18]=c.bridge.auxBusy();
+-			if(quiet) {Display13FBPowerIO io {c.map};result=c.bridge.suspend(io);}
++			if(quiet) {
++				Display13FBPowerIO io {c.map};
++				result=c.sleepWells ? c.bridge.suspend(io,true) : c.bridge.suspend(io);
++				if(c.sleepWells && result.status==Display13Power::Status::Complete) {
++					Display13FBSleepWellsIO swIO {c.map};Display13SleepWells::noteSuspend(swIO,c.sleepWellsState);
++				}
++			}
+ 			if(quiet || scope.held) {
+ 				const auto done=IOSimpleLockLockDisableInterrupt(irq.lock);
+ 				suspendIRQ[19]=scope.parked;
+@@ -10953,7 +10992,16 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
+     auto controller=Display13FBMemory::field<IOService *>(fb,0x1D0);
+     IOLockLock(c.lock);
+     if(controller!=c.controller || !c.bridge.begun){IOLockUnlock(c.lock);return true;}
+-    Display13FBBootIO io{c.map};const auto driver=io.read(Display13Power::Driver);
++    Display13FBBootIO io{c.map};
++    if(c.sleepWells) {
++        Display13FBSleepWellsIO swIO{c.map};
++        const auto preDrv=io.read(Display13Power::Driver),preDc=swIO.read(Display13SleepWells::RegDCStateEn);
++        if(c.restorePending || c.bridge.state.suspended || !(preDrv&3) ||
++           (preDc!=UINT32_MAX && (preDc&Display13SleepWells::BitDC9))) {
++            Display13SleepWells::preRestore(swIO,c.sleepWellsState);
++        }
++    }
++    const auto driver=io.read(Display13Power::Driver);
+     const bool needed=c.restorePending || c.bridge.state.suspended || !(driver&3) ||
+         (c.engineEnabled && !c.clockStopped && !display13RetainedEngine(false));
+     const bool ready=driver!=UINT32_MAX && (!needed || restoreDisplay13ResourcesLocked(c.power,true));
+@@ -10975,7 +11023,16 @@ bool XE::prepareDisplay13Wake(IOService *fb) {
+ 
+ void XE::wrapAlderLakeNPowerRestore(void *power,bool waking) {
+     auto &c=display13FBPower;if(!c.lock || power!=c.power || !c.controller)return;
+-    IOLockLock(c.lock);const bool ready=restoreDisplay13ResourcesLocked(power,waking);
++    IOLockLock(c.lock);
++    if(c.sleepWells) {
++        Display13FBBootIO preIO{c.map};Display13FBSleepWellsIO swIO{c.map};
++        const auto preDrv=preIO.read(Display13Power::Driver),preDc=swIO.read(Display13SleepWells::RegDCStateEn);
++        if(c.restorePending || c.bridge.state.suspended || !(preDrv&3) ||
++           (preDc!=UINT32_MAX && (preDc&Display13SleepWells::BitDC9))) {
++            Display13SleepWells::preRestore(swIO,c.sleepWellsState);
++        }
++    }
++    const bool ready=restoreDisplay13ResourcesLocked(power,waking);
+     auto controller=static_cast<IOService *>(c.controller);IOLockUnlock(c.lock);
+     if(ready)restoreDisplay13Ports(controller);
+ }
+@@ -11048,19 +11105,27 @@ void XE::wrapAlderLakeNPlanarDBUFWrite(void *access,uint64_t reg,uint32_t value)
+ 		Display13FBMemory::boundPipe(c.pipe,fb)==pipe && Display13FBMemory::field<void *>(plane,0x90)==access && access==c.access &&
+ 		Display13FBMemory::field<uint32_t>(plane,0xA0)==reg && Display13FBMemory::field<uint32_t>(plane,0x10C)==value &&
+ 		Display13WM::supportedRGBControl(Display13FBMemory::field<uint32_t>(plane,0x100)) && adlnWriterMappingBound();
++	uint32_t writeValue=value;
+ 	if(callbackXE->display13FBDBUFHooksReady && associated && c.engineEnabled && !c.memoryFaulted && !c.clockFaulted &&
+ 		!c.bridge.state.faulted && !c.watermarkFaulted && !c.pipe[pipe].destroyingPath && !c.pipe[pipe].wmProgramming && !c.pipe[pipe].wmCommitting) {
+-		Display13FBDBUFIO io {c.map};const auto range=Display13DBUF::hardwareRange(c.dbuf,pipe,value);
++		Display13FBDBUFIO io {c.map};
+ 		status=Display13DBUF::bindOffPipe(io,c.dbuf,pipe);
+-		if(status==Display13DBUF::Status::Complete)status=Display13DBUF::valid(range) ? Display13DBUF::preparePrimary(io,c.dbuf,range.start,range.end-1,pipe) : Display13DBUF::Status::Range;
+ 		if(status==Display13DBUF::Status::Complete) {
+-			reinterpret_cast<void (*)(void *,uint64_t,uint32_t)>(callbackXE->adlnWMWrite32)(access,reg,value);
++			writeValue=Display13DBUF::upgradePlanarPrimaryRaw(c.dbuf,pipe,value,Display13FBMemory::field<uint32_t>(plane,0x148));
++			const auto range=Display13DBUF::hardwareRange(c.dbuf,pipe,writeValue);
++			status=Display13DBUF::valid(range) ? Display13DBUF::preparePrimary(io,c.dbuf,range.start,range.end-1,pipe) : Display13DBUF::Status::Range;
++		}
++		if(status==Display13DBUF::Status::Complete) {
++			if(writeValue!=value)
++				*reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(plane)+0x10C)=writeValue;
++			reinterpret_cast<void (*)(void *,uint64_t,uint32_t)>(callbackXE->adlnWMWrite32)(access,reg,writeValue);
+ 			status=Display13DBUF::finishPrimary(io,c.dbuf,pipe);
+ 			if(status==Display13DBUF::Status::Complete) {
+ 				c.pipe[pipe].watermarkClockHz=0;c.pipe[pipe].wmPending|=1;c.pipe[pipe].wmProgram[0].status=Display13WM::Status::Unavailable;
+ 			}
+ 		}
+ 	}
++	record[2]=writeValue;
+ 	if(status!=Display13DBUF::Status::Complete)adlnFault(c.dbuf.faulted,__LINE__,static_cast<uint32_t>(status));
+ 	record[3]=static_cast<uint32_t>(status);record[4]=associated;record[5]=c.dbuf.pipe[pipe].primary.start;record[6]=c.dbuf.pipe[pipe].primary.end;
+ 	record[7]=c.dbuf.consumers;record[8]=c.dbuf.unretired;record[9]=c.dbuf.updating;record[10]=c.dbuf.pipe[pipe].cursor.start;record[11]=c.dbuf.pipe[pipe].cursor.end;record[12]=pipe;record[13]=binding.ddi;
+diff --git a/tests/README.md b/tests/README.md
+index 444ccea..41580e1 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -442,3 +442,16 @@ boundary. The existing Display13 PWM branch also makes no AUX calls and preserve
+ the modeled sink. `profile_admission` and `framebuffer_common[_native]` separately
+ protect Display12 backend selection and installation dispatch; their combination
+ is not a full kernel startup replay.
++
++`display13_sleep_wells` and `display13_sleep_wells_adapter` protect the opt-in
++`-wex-d13-sleep-wells` Display 13 sleep power-well release and DC9 exit/restore
++path (alongside opt-in `releaseBorrowed` in `display13_power` and `releaseInitial`
++plus `upgradePlanarPrimaryRaw` in `display13_dbuf`). The allowlist adapter test
++verifies `Display13FBSleepWellsIO` writes only `DC_STATE_EN` and the captured
++AON/Combo PHY A/PW1 recovery registers while dropping unrelated display MMIO
++writes. `upgradePlanarPrimaryRaw` tests verify that Pipe A pure RGB primary
++writes from donor `setupPlanarSurfaceDBUF()` upgrade to Display 13's planned
++2-slice allocation (`0x07FF0028`) so `retire()` keeps `DBUF_CTL_S1` powered after
++DC9 wake, while planar YUV (`plane+0x148 != 0`), joined MBUS, Pipe B/C, non-40
++starts and overlapping cursor/peer ranges remain untouched. Physical DC9 entry,
++package C10/S0ix residency and live scanout require hardware verification.
+diff --git a/tests/display13_dbuf.cpp b/tests/display13_dbuf.cpp
+index 7131521..fdc28aa 100644
+--- a/tests/display13_dbuf.cpp
++++ b/tests/display13_dbuf.cpp
+@@ -465,5 +465,47 @@ int main() {
+         for(unsigned q=p+1;q<3;++q)if(mask&(1U<<q)) {const auto b=plannedLayout(mask,q);assert(!overlap(a.primary,b.primary) && !overlap(a.primary,b.cursor) && !overlap(a.cursor,b.primary) && !overlap(a.cursor,b.cursor));}
+     }
+     assert(plannedLayout(0,0).status==Status::Topology && plannedLayout(8,0).status==Status::Topology && plannedLayout(1,3).status==Status::Topology);
++    // Opt-in releaseInitial clears firmware-enabled DBUF slices on stop,
++    // then resumeEngine re-enables only the slices actually used by Pipe A.
++    {IO io;for(unsigned i=0;i<4;++i)io.r[regs[i]]=Request|On|0x0040C000U;
++     State s;assert(begin(io,s)==Status::Complete && s.initialRequests==15 && !s.owned);
++     io.r[0x70008]=0;io.r[0x70180]=0;io.r[0x70080]=0;
++     assert(stop(io,s,true)==Status::Complete && !s.initialRequests && !s.requested && !s.powered && !s.owned);
++     for(unsigned i=0;i<4;++i)assert(!(io.r[regs[i]]&(Request|On)));
++     assert(resumeEngine(io,s)==Status::Complete && s.requested==3 && s.powered==3 && s.owned==3);
++     assert((io.r[regs[0]]&(Request|On))==(Request|On) && (io.r[regs[1]]&(Request|On))==(Request|On));
++     assert(!(io.r[regs[2]]&(Request|On)) && !(io.r[regs[3]]&(Request|On)));}
++    // Mid-loop readback failure during stop(releaseInitial=true) restores s.owned cleanly.
++    {IO io;for(unsigned i=0;i<4;++i)io.r[regs[i]]=Request|On|0x0040C000U;
++     State s;assert(begin(io,s)==Status::Complete && s.initialRequests==15 && !s.owned);
++     io.r[0x70008]=0;io.r[0x70180]=0;io.r[0x70080]=0;
++     io.r[regs[2]]=UINT32_MAX;
++     assert(stop(io,s,true)==Status::Readback && s.faulted && !s.owned && s.initialRequests==15);}
++    // Donor TGL setupPlanarSurfaceDBUF() single-slice writes (0x03FF0028 / 0x02A90028)
++    // upgrade to Display 13's 2-slice Pipe A allocation (0x07FF0028) for pure RGB only,
++    // keeping DBUF_CTL_S1 powered across post-DC9 wake and retire().
++    {IO io;for(unsigned i=0;i<4;++i)io.r[regs[i]]=Request|On|0x0040C000U;
++     State s;assert(begin(io,s)==Status::Complete);
++     io.r[0x70008]=0;io.r[0x70180]=0;io.r[0x70080]=0;
++     assert(stop(io,s,true)==Status::Complete && !s.initialRequests);
++     assert(resumeEngine(io,s)==Status::Complete && s.powered==3);
++     assert(upgradePlanarPrimaryRaw(s,0,0x03FF0028U,0)==0x07FF0028U);
++     assert(upgradePlanarPrimaryRaw(s,0,0x02A90028U,0)==0x07FF0028U);
++     assert(upgradePlanarPrimaryRaw(s,0,0x07FF0028U,0)==0x07FF0028U);
++     // Never alter planar YUV (plane6 != 0), joined MBUS, Pipe B/C, non-40 start, or overlapping cursor.
++     assert(upgradePlanarPrimaryRaw(s,0,0x03FF0028U,0x03FF01FFU)==0x03FF0028U);
++     assert(upgradePlanarPrimaryRaw(s,1,0x03FF0028U,0)==0x03FF0028U);
++     assert(upgradePlanarPrimaryRaw(s,0,0x03FF0000U,0)==0x03FF0000U);
++     State sj=s;sj.joined=true;assert(upgradePlanarPrimaryRaw(sj,0,0x03FF0028U,0)==0x03FF0028U);
++     State sc=s;sc.pipe[0].cursor={1024,1064};assert(upgradePlanarPrimaryRaw(sc,0,0x03FF0028U,0)==0x03FF0028U);
++     // Full wake sequence: preparePrimary(upgraded) -> finishPrimary -> retire keeps S0+S1 on.
++     const auto upgraded=upgradePlanarPrimaryRaw(s,0,0x03FF0028U,0);
++     const auto r=hardwareRange(s,0,upgraded);
++     assert(preparePrimary(io,s,r.start,r.end-1,0)==Status::Complete);
++     io.r[0x7027C]=upgraded;
++     assert(finishPrimary(io,s,0)==Status::Complete);
++     io.r[0x70180]=0x84001000U;
++     assert(retire(io,s,upgraded,0,10,11,0)==Status::Complete);
++     assert(s.powered==3 && (io.r[regs[1]]&(Request|On))==(Request|On));}
+     puts("AlderLakeN DBUF fixtures passed: absolute ownership / MBUS-relative native and MMIO, independent Linux examples, A register invariance, 12-bit ranges, boot topology, tracker preservation, primary/cursor allocation, slice lifetime, native update transaction, retirement conditions, slice release and failures");
+ }
+diff --git a/tests/display13_power.cpp b/tests/display13_power.cpp
+index 20d83ca..57d6672 100644
+--- a/tests/display13_power.cpp
++++ b/tests/display13_power.cpp
+@@ -268,5 +268,26 @@ int main() {
+      State s;Lease a;assert(initialize(io,s,All));auto r=acquire(io,s,a,BootHDMIA);
+      assert(r.status==Status::StateTimeout && r.domain==unsigned(Domain::DDIA) && io.time==1000);
+      assert(!a.owner && !r.rollbackFailed && s.faulted && io.regs[DDI]==0xc);empty(s);}
++    // Opt-in releaseBorrowed clears inherited firmware requests on system suspend,
++    // then restore() re-acquires only the active logical leases as owned.
++    {IO io;io.regs[Driver]=0xFC0F;io.regs[DDI]=0x3;io.regs[AUX]=0x3;
++     State s;Lease a;
++     assert(initialize(io,s,All) && ok(acquire(io,s,a,BootHDMIA)));
++     assert(!s.owned && s.refs[0]==1 && s.refs[2]==1 && s.refs[7]==1);
++     auto sr=suspend(io,s,true);
++     assert(ok(sr) && s.suspended && !s.owned && !s.borrowed && sr.writes==7);
++     assert(io.regs[Driver]==0 && io.regs[DDI]==0 && io.regs[AUX]==0);
++     auto rr=restore(io,s);
++     assert(ok(rr) && !s.suspended && s.owned==0x85 && !s.borrowed && rr.writes==3);
++     assert(io.regs[Driver]==0x0C03 && io.regs[DDI]==3 && io.regs[AUX]==0);
++     auto sr2=suspend(io,s,true);
++     assert(ok(sr2) && s.suspended && !s.owned && !s.borrowed && sr2.writes==3 && io.regs[Driver]==0 && io.regs[DDI]==0);
++     assert(ok(restore(io,s)) && s.owned==0x85 && ok(release(io,s,a)));empty(s);}
++    // BIOS-held wells still report forcedOn without faulting opt-in suspend.
++    {IO io;io.regs[Driver]=0xFC0F;io.regs[0x45400]=2;State s;Lease a;
++     assert(initialize(io,s,All) && ok(acquire(io,s,a,BootHDMIA)));
++     auto sr=suspend(io,s,true);
++     assert(ok(sr) && !s.faulted && s.suspended && !(io.regs[Driver]&0xAA0A) && (sr.forcedOn&1) && io.regs[0x45400]==2);
++     assert(ok(restore(io,s)) && ok(release(io,s,a)));empty(s);}
+     puts("PASS Display13 power requests: leases, suspend/restore without count duplication, borrowed requests, bounded faults. Synthetic IO only.");
+ }
+diff --git a/tests/display13_sleep_wells.cpp b/tests/display13_sleep_wells.cpp
+new file mode 100644
+index 0000000..1646ee3
+--- /dev/null
++++ b/tests/display13_sleep_wells.cpp
+@@ -0,0 +1,140 @@
++#include "kern_display13_sleep_wells.hpp"
++#include <cassert>
++#include <cstdio>
++#include <map>
++#include <utility>
++#include <vector>
++
++using namespace Display13SleepWells;
++
++struct MockIO {
++    std::map<uint32_t, uint32_t> regs;
++    std::vector<std::pair<uint32_t, uint32_t>> writes;
++    unsigned delays {};
++    unsigned pg0ReadyAfterUs {};
++
++    uint32_t read(uint32_t reg) {
++        if (reg == RegFuses && delays >= pg0ReadyAfterUs && !(regs[RegDCStateEn] & BitDC9))
++            regs[RegFuses] |= BitPG0Fuse;
++        auto it = regs.find(reg);
++        return it == regs.end() ? 0U : it->second;
++    }
++    void write(uint32_t reg, uint32_t val) {
++        assert(writableRegister(reg));
++        writes.emplace_back(reg, val);
++        regs[reg] = val;
++    }
++    void delayUs(unsigned us) { delays += us; }
++};
++
++int main() {
++    // 1. Allowlist admits DC_STATE_EN and captured Pre/Post fields only.
++    assert(writableRegister(RegDCStateEn));
++    for (unsigned i = 0; i < PreCount; ++i) assert(writableRegister(PreFields[i].reg));
++    for (unsigned i = 0; i < PostCount; ++i) assert(writableRegister(PostFields[i].reg));
++    for (uint32_t denied : {RegPwrWellCtl1, RegPwrWellCtl2, RegPwrWellDdi2, RegPwrWellAux2,
++                            RegFuses, 0x45008U, 0x44FE8U, 0x70008U, 0x70180U, 0x7027CU})
++        assert(!writableRegister(denied));
++
++    // 2. Capture rejects when PW1 is off or a register reads 0xFFFFFFFF.
++    {
++        MockIO io; State s;
++        io.regs[RegPwrWellCtl2] = 0;
++        assert(!capture(io, s) && !s.saved);
++        io.regs[RegPwrWellCtl2] = 0xFC0F;
++        io.regs[0x162100] = UINT32_MAX;
++        assert(!capture(io, s) && !s.saved);
++    }
++
++    // 3. Full DC9 cold-sleep -> wake clears DC9, polls PG0 fuse, restores ONLY
++    //    lost pre-PW1/Combo PHY A and post-PW1/ABOX registers in exact order.
++    {
++        MockIO io; State s;
++        io.regs[RegPwrWellCtl2] = 0xFC0F;
++        io.regs[0x46408] = 0x00000010;
++        io.regs[0xC6204] = 0x01180017;
++        io.regs[0x64C00] = 0x00000000;
++        io.regs[0x162104] = 0x00220011;
++        io.regs[0x162124] = 0x11223344;
++        io.regs[0x162128] = 0x55667788;
++        io.regs[0x162120] = 0x01000000;
++        io.regs[0x162100] = 0x80000000;
++        io.regs[0x162014] = 0x00000010;
++        io.regs[0x45038] = 0x00111010;
++        io.regs[0x45048] = 0x00111010;
++        io.regs[0x4504C] = 0x00111010;
++        io.regs[0x46430] = 0x00002000;
++        assert(capture(io, s) && s.saved);
++
++        // Suspend state: verify Display 13 DBUF registers (including S2/S3 at 0x44300/0x44304).
++        io.regs[RegPwrWellCtl1] = 0;
++        io.regs[RegPwrWellCtl2] = 0;
++        io.regs[RegPwrWellDdi2] = 0;
++        io.regs[RegPwrWellAux2] = 0;
++        io.regs[0x44300] = (1U << 31) | (1U << 30);
++        noteSuspend(io, s);
++        assert(s.suspendCount == 1 && s.lastSuspendCtl2 == 0 && s.lastSuspendDbufMask == 0x44U);
++        io.regs[0x44300] = 0;
++        noteSuspend(io, s);
++        assert(s.suspendCount == 2 && s.lastSuspendDbufMask == 0);
++
++        // Simulate DC9 wiping PG0 + Combo PHY A + ABOX + CLKGATE.
++        io.regs[RegDCStateEn] = BitDC9;
++        io.regs[RegFuses] = 0;
++        io.pg0ReadyAfterUs = 15;
++        io.regs[0x46408] = 0x00000100;  // preserve unrelated bit 8
++        io.regs[0x64C00] = (1U << 23) | 0x5U;
++        io.regs[0x162100] = 0;
++        io.regs[0x162014] = 0;
++        io.regs[0x45038] = 0;
++        io.regs[0x46430] = 0x1U;
++
++        assert(preRestore(io, s));
++        assert(s.dc9ClearedCount == 1 && s.pg0TimeoutCount == 0 && s.lastPg0WaitUs == 15);
++        assert(!(io.regs[RegDCStateEn] & BitDC9));
++        // DC_STATE_EN must be first, PHY_MISC_A before PORT_COMP_DW0_A, unrelated bits preserved.
++        assert(io.writes.size() == 5);
++        assert(io.writes[0].first == RegDCStateEn);
++        assert(io.writes[1].first == 0x46408 && io.regs[0x46408] == 0x00000110);
++        assert(io.writes[2].first == 0x64C00 && io.regs[0x64C00] == 0x5U);
++        assert(io.writes[3].first == 0x162100 && io.regs[0x162100] == 0x80000000);
++        assert(io.writes[4].first == 0x162014 && io.regs[0x162014] == 0x00000010);
++
++        // postRestore must skip while PW1 is still off.
++        io.writes.clear();
++        postRestore(io, s);
++        assert(io.writes.empty());
++
++        // Once PW1 is enabled, postRestore restores only lost PW1-domain fields.
++        io.regs[RegPwrWellCtl2] = 0x00000003;
++        postRestore(io, s);
++        assert(io.writes.size() == 2);
++        assert(io.writes[0].first == 0x45038 && io.regs[0x45038] == 0x00111010);
++        assert(io.writes[1].first == 0x46430 && io.regs[0x46430] == 0x00002001);
++        assert(s.lastPostRestoredMask == ((1U << 0) | (1U << 3)));
++
++        // Re-running preRestore/postRestore when everything matches performs zero writes.
++        io.writes.clear();
++        assert(preRestore(io, s) && io.writes.empty() && s.lastPreRestoredMask == 0);
++        postRestore(io, s);
++        assert(io.writes.empty() && s.lastPostRestoredMask == 0);
++    }
++
++    // 4. PG0 fuse timeout fails cleanly without writing Combo PHY registers.
++    {
++        MockIO io; State s;
++        io.regs[RegPwrWellCtl2] = 0x00000003;
++        assert(capture(io, s));
++        io.regs[RegDCStateEn] = BitDC9;
++        io.regs[RegFuses] = 0;
++        io.pg0ReadyAfterUs = PG0TimeoutUs + 100;
++        io.regs[0x46408] = 0x10;
++        io.writes.clear();
++        assert(!preRestore(io, s));
++        assert(s.pg0TimeoutCount == 1 && s.lastPg0WaitUs == PG0TimeoutUs);
++        assert(io.writes.size() == 1 && io.writes[0].first == RegDCStateEn);
++    }
++
++    puts("PASS Display13SleepWells: allowlist, capture, DBUF suspend readout, DC9/PG0 exit, ordered pre/post restore, timeout.");
++    return 0;
++}
+diff --git a/tests/display13_sleep_wells_adapter.py b/tests/display13_sleep_wells_adapter.py
+new file mode 100644
+index 0000000..d2a1b13
+--- /dev/null
++++ b/tests/display13_sleep_wells_adapter.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""Exercise the production Display13FBSleepWellsIO MMIO write allowlist."""
++from pathlib import Path
++from production_source import read_source
++import re, subprocess, tempfile
++
++r = Path(__file__).resolve().parents[1]
++s = read_source(r / 'WhateverXe/kern_xe.cpp')
++adapter = re.search(r'struct Display13FBSleepWellsIO \{.*?\n\};', s, re.S).group()
++
++code = r'''
++#include "kern_display13_sleep_wells.hpp"
++#include <cassert>
++#include <cstdio>
++#include <vector>
++
++struct IOMemoryMap {
++    std::vector<uint32_t> words = std::vector<uint32_t>(0x1000000 / 4);
++    uintptr_t getVirtualAddress() { return reinterpret_cast<uintptr_t>(words.data()); }
++    unsigned getLength() { return 0x1000000; }
++    uint32_t &reg(unsigned r) { return words[r / 4]; }
++};
++void IODelay(unsigned) {}
++
++ADAPTER
++
++int main() {
++    using namespace Display13SleepWells;
++    IOMemoryMap map;
++    Display13FBSleepWellsIO io{&map};
++
++    // Allowed DC_STATE_EN and captured Pre/Post registers write through.
++    io.write(RegDCStateEn, 0x12345678U);
++    assert(map.reg(RegDCStateEn) == 0x12345678U);
++    for (unsigned i = 0; i < PreCount; ++i) {
++        io.write(PreFields[i].reg, 0xA5A50000U | i);
++        assert(map.reg(PreFields[i].reg) == (0xA5A50000U | i));
++    }
++    for (unsigned i = 0; i < PostCount; ++i) {
++        io.write(PostFields[i].reg, 0x5A5A0000U | i);
++        assert(map.reg(PostFields[i].reg) == (0x5A5A0000U | i));
++    }
++
++    // Power-well requests, DBUF slices, transcoder/plane controls, and HPD are not writable here.
++    for (uint32_t denied : {RegPwrWellCtl1, RegPwrWellCtl2, RegPwrWellAux2, RegPwrWellDdi2,
++                            RegFuses, 0x45008U, 0x44FE8U, 0x44300U, 0x70008U, 0x70180U, 0x7027CU, 0x44470U}) {
++        map.reg(denied) = 0xCAFEBABEU;
++        io.write(denied, 0x11111111U);
++        assert(map.reg(denied) == 0xCAFEBABEU);
++    }
++
++    // Null map or unaligned/out-of-range reads return UINT32_MAX without faulting.
++    Display13FBSleepWellsIO nullIO{nullptr};
++    assert(nullIO.read(RegDCStateEn) == UINT32_MAX);
++    assert(io.read(RegDCStateEn + 1U) == UINT32_MAX);
++    assert(io.read(0x1000000U) == UINT32_MAX);
++    puts("PASS Display13FBSleepWellsIO adapter allowlist.");
++    return 0;
++}
++'''.replace('ADAPTER', adapter)
++
++with tempfile.TemporaryDirectory(prefix='d13-sleep-wells-io-') as d:
++    p = Path(d)
++    (p / 'test.cpp').write_text(code)
++    subprocess.run(['clang++', '-std=c++17', '-O1', '-g', '-fsanitize=address,undefined',
++                    '-I' + str(r / 'WhateverXe'), str(p / 'test.cpp'), '-o', str(p / 'test')], check=True)
++    subprocess.run([str(p / 'test')], check=True)
+diff --git a/tests/fixtures/boot_argument_names.json b/tests/fixtures/boot_argument_names.json
+index 7209f72..ccfeeaa 100644
+--- a/tests/fixtures/boot_argument_names.json
++++ b/tests/fixtures/boot_argument_names.json
+@@ -150,5 +150,6 @@
+   "-wex-display13-offline": [],
+   "-wex-dsi-hdmi-test": [],
+   "-wex-dsi-power-test": [],
+-  "-wex-no-edp": []
++  "-wex-no-edp": [],
++  "-wex-d13-sleep-wells": []
+ }
+diff --git a/tools/test.py b/tools/test.py
+index 30e0e46..d37a8b8 100644
+--- a/tools/test.py
++++ b/tools/test.py
+@@ -37,7 +37,7 @@ xelp_combo_clock_guard display13_tc_preparation display13_tc_disconnect display1
+ display13_retirement display13_trial_retirement display13_port_wait display13_agdc
+ display13_boot_handoff display13_clock_runtime display13_training_frontend framebuffer_donor_runtime compat_bundle_version dsi_backlight_adapter
+ dsi_restart dsi_panel dsi_command_adapter dsi_irq_live dsi_surface_adapter dsi_aperture_adapter
+-display13_shutdown display13_wake_notifications released_physical_admission released_topology
++display13_shutdown display13_wake_notifications display13_sleep_wells_adapter released_physical_admission released_topology
+ accelerator_resources display13_power_dispatch tgl_recovery test_runner_contract
+ """.split()
+ FAMILIES = {'BigSur':'bigsur', 'Monterey':'monterey', 'Ventura':'ventura',
