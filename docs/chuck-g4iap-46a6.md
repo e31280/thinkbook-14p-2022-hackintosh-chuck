@@ -7,7 +7,7 @@ tags:
 status: stable-profile
 aliases:
   - ThinkBook 14 G4+ IAP 46A6
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # ThinkBook 14 G4+ IAP 稳定配置
@@ -30,13 +30,15 @@ updated: 2026-12-23
 
 ## 实测稳定功能
 
-- 内屏图形加速，Metal 2，动态显存上限约 1536 MB
+- 内屏图形加速（2880×1800 @ 90Hz），Metal 2，动态显存上限约 1536 MB
+- S0ix Deep Idle 系统睡眠与唤醒（电源键 / 开盖唤醒，唤醒后保留 Metal 2 加速）
+- Realtek ALC257 扬声器和耳机音频输出（`AppleALC.kext` + `alcid=99`）
 - RTL8852BE Wi-Fi
 - 有线网卡
 - ELAN0662 触摸板
 - 内置键盘和基本 OpenCore 启动
 
-本仓库没有把 HDMI、USB-C 外接显示器和系统睡眠唤醒列入稳定承诺。`-wex-panel-only` 会主动只走内屏路径。需要排障时请使用 Git 上一个已知可用提交或先前备份的 EFI。
+本仓库没有把 HDMI、USB-C 外接显示器和板载 Realtek 蓝牙列入稳定承诺。`-wex-panel-only` 会主动只走内屏路径。需要排障时请使用 Git 上一个已知可用提交或先前备份的 EFI。
 
 ## 图形加速方案
 
@@ -48,12 +50,27 @@ updated: 2026-12-23
 - `WhateverXe-0.8.1-wake-irq.patch` 处理内屏唤醒时的中断时序
 - `WhateverXe-0.8.1-gamma18-curve.patch` 提供当前背光曲线
 
-当前稳定配置包含以下启动参数。
+当前稳定配置包含以下核心启动参数。
 
 ```text
--allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only
+alcid=99 -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only
+-wex-s0-csb-resync -s0ixpwrbtnwake -s0ixacnortc
 revpatch=cpuname revcpu=1 revcpuname=i5-12500H
 ```
+
+## 睡眠与唤醒方案（S0ix Deep Idle）
+
+本机固件 ACPI S3 无法恢复，系统睡眠通过 XNU Deep Idle（`IOPMSystemSleepType = 7`）配合 `S0ixStandby.kext`（0.10.23）实现：
+
+- `SSDT-NameS3-disable.aml` 配合 `_S3_ -> XS3_` ACPI Patch 仅在 macOS 下屏蔽损坏的固件 S3
+- `SSDT-DEEPIDLE.aml` 暴露 `\_SB.LPS0` 与 `\_GPE.LXEN`，启用 macOS Deep Idle
+- `SSDT-PEPFWD.aml` 在 `\_SB.PEPD._STA=0` 时转发 `PNP0D80`，供 `S0ixStandby.kext` 执行 Modern Standby `LPS0 _DSM` 握手
+- `SSDT-LIDWAKE.aml` 为 `\_SB.PC00.LPCB.H_EC.LID0` 注入 `EC GPE 0x6E` 的 `_PRW`；`-s0ixpwrbtnwake` 在 Deep Idle halt 期间武装 `PM1_EN.PWRBTN_EN`，打通开盖与电源键唤醒
+- `-wex-s0-csb-resync`（`WEXS0SleepHookRouted = Yes`）在唤醒时保存并重同步核显 CSB 状态，避免 Alder Lake-P 保留态核显唤醒死锁黑屏
+- macOS 侧推荐电源设置：
+  ```bash
+  sudo pmset -a hibernatemode 0 standby 0 powernap 0 tcpkeepalive 0 womp 0 proximitywake 0 lidwake 1 sleep 10 displaysleep 10
+  ```
 
 实机验证过的核显属性如下。
 
@@ -92,7 +109,8 @@ RTL8852BE 使用 `AirPort_RTW89.kext`。OpenCore 中的加载顺序已经固定�
 3. `AMFIPass.kext`
 4. `AirPort_RTW89.kext`
 5. `AirPortRTW89Front.kext`
-6. `OwlyAirLinkBridge.kext`
+
+（可选的 `OwlyAirLinkBridge.kext` 需要更新版 Lilu，在当前 `Lilu 1.7.2` 稳定栈中保持 `Enabled = false`。）
 
 对应配置也保留在 `EFI/OC/config.plist`。不要同时启用旧的 `AirportRTW.kext` 或 `AirportRTW.kext.v230`。
 

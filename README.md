@@ -2,7 +2,7 @@
 
 这是 Lenovo ThinkBook 14 G4+ IAP（`21CX`、i5-12500H、Iris Xe `8086:46A6`）的实机稳定配置。当前验证环境是 macOS Sequoia 15.8.5，build `24H350`。
 
-已验证的功能包括内屏图形加速、Metal 2、RTL8852BE Wi-Fi、有线网卡和 ELAN0662 触摸板。稳定方案和安装说明在 [docs/chuck-g4iap-46a6.md](docs/chuck-g4iap-46a6.md)。
+已验证的功能包括内屏图形加速（2880×1800 @ 90Hz、Metal 2）、ALC257 扬声器/耳机音频、RTL8852BE Wi-Fi、有线网卡、ELAN0662 触摸板以及 S0ix Deep Idle 系统睡眠唤醒（电源键与开盖唤醒）。稳定方案和安装说明在 [docs/chuck-g4iap-46a6.md](docs/chuck-g4iap-46a6.md)。
 
 ## 目录
 
@@ -26,4 +26,4 @@ python3 tools/validate-stable-efi.py
 
 ## 分支
 
-当前稳定方案分支是 `chuck/g4iap-46a6`。
+主稳定分支为 `main`（与 `chuck/g4iap-46a6` 同步）。

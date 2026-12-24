@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STABLE = ROOT / "EFI" / "OC" / "config.plist"
 REQUIRED_KEXTS = {
     "Lilu.kext",
+    "S0ixStandby.kext",
     "AppleALC.kext",
     "VirtualSMC.kext",
     "WhateverXe.kext",
@@ -30,9 +31,18 @@ REQUIRED_ARGS = {
     "-disablegfxfirmware",
     "-igfxdvmt",
     "-wex-panel-only",
+    "-wex-s0-csb-resync",
+    "-s0ixpwrbtnwake",
+    "-s0ixacnortc",
     "revpatch=cpuname",
     "revcpu=1",
     "revcpuname=i5-12500H",
+}
+REQUIRED_ACPI = {
+    "SSDT-DEEPIDLE.aml",
+    "SSDT-PEPFWD.aml",
+    "SSDT-LIDWAKE.aml",
+    "SSDT-NameS3-disable.aml",
 }
 
 def fail(message: str) -> None:
@@ -102,6 +112,20 @@ def main() -> int:
     missing_kexts = sorted(REQUIRED_KEXTS - kexts)
     if missing_kexts:
         fail(f"stable config missing enabled kexts: {', '.join(missing_kexts)}")
+    enabled_acpi = {
+        entry.get("Path", "")
+        for entry in stable.get("ACPI", {}).get("Add", [])
+        if entry.get("Enabled")
+    }
+    missing_acpi = sorted(REQUIRED_ACPI - enabled_acpi)
+    if missing_acpi:
+        fail(f"stable config missing enabled S0ix ACPI tables: {', '.join(missing_acpi)}")
+    s3_patch_ok = any(
+        entry.get("Enabled") and entry.get("Find") == b"_S3_" and entry.get("Replace") == b"XS3_"
+        for entry in stable.get("ACPI", {}).get("Patch", [])
+    )
+    if not s3_patch_ok:
+        fail("stable config missing enabled _S3_ -> XS3_ ACPI patch")
     wex_info = plistlib.loads((ROOT / "EFI/OC/Kexts/WhateverXe.kext/Contents/Info.plist").read_bytes())
     if wex_info.get("CFBundleShortVersionString") != "0.8.7":
         fail("WhateverXe is not the verified 0.8.7 build")

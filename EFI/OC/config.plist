@@ -80,7 +80,7 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
-				<string>S0ixStandby Deep Idle LPS0 support</string>
+				<string>S0ixStandby Deep Idle LPS0/LXEN support</string>
 				<key>Enabled</key>
 				<true/>
 				<key>Path</key>
@@ -88,7 +88,7 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
-				<string>S0ixStandby PNP0D80 forwarding</string>
+				<string>S0ixStandby PNP0D80 forwarding when PEPD._STA=0</string>
 				<key>Enabled</key>
 				<true/>
 				<key>Path</key>
@@ -96,7 +96,15 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
-				<string>Disable ACPI S3 so S0ixStandby owns sleep</string>
+				<string>LID0 _PRW on EC GPE 0x6E for Deep Idle lid wake</string>
+				<key>Enabled</key>
+				<true/>
+				<key>Path</key>
+				<string>SSDT-LIDWAKE.aml</string>
+			</dict>
+			<dict>
+				<key>Comment</key>
+				<string>Disable ACPI S3 on Darwin (paired with _S3 to XS3)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>Path</key>
@@ -262,21 +270,19 @@
 				</data>
 			</dict>
 			<dict>
-				<key>Arch</key>
-				<string>Any</string>
 				<key>Base</key>
 				<string></string>
 				<key>BaseSkip</key>
 				<integer>0</integer>
 				<key>Comment</key>
-				<string>_S3 SLP_TYP 5 to 7 for S0ix Deep Idle</string>
+				<string>_S3 to XS3</string>
 				<key>Count</key>
-				<integer>1</integer>
+				<integer>0</integer>
 				<key>Enabled</key>
 				<true/>
 				<key>Find</key>
 				<data>
-				X1MzXxIHBAoF
+				X1MzXw==
 				</data>
 				<key>Limit</key>
 				<integer>0</integer>
@@ -288,7 +294,7 @@
 				</data>
 				<key>Replace</key>
 				<data>
-				X1MzXxIHBAoH
+				WFMzXw==
 				</data>
 				<key>ReplaceMask</key>
 				<data>
@@ -1640,6 +1646,8 @@
 			<false/>
 			<key>BlacklistAppleUpdate</key>
 			<true/>
+			<key>BootProtect</key>
+			<string>Bootstrap</string>
 			<key>DmgLoading</key>
 			<string>Signed</string>
 			<key>EnablePassword</key>
@@ -1660,8 +1668,6 @@
 			<string>Disabled</string>
 			<key>Vault</key>
 			<string>Optional</string>
-			<key>BootProtect</key>
-			<string>Bootstrap</string>
 		</dict>
 		<key>Serial</key>
 		<dict>
@@ -1768,7 +1774,7 @@
 				Rg==
 				</data>
 				<key>boot-args</key>
-				<string>alcid=99 -v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H -wex-d13-sleep-wells -s0ixd3 -s0ixwifipm -s0ixhdapm s0ixhdapg=0 -s0ixdbg</string>
+				<string>alcid=99 -v debug=0x100 keepsyms=1 -vi2c-force-polling -broadtekp2poff -allow3d -disablegfxfirmware -igfxdvmt -wex-panel-only revpatch=cpuname revcpu=1 revcpuname=i5-12500H -wex-s0-csb-resync -s0ixpwrbtnwake -s0ixacnortc -s0ixdbg</string>
 				<key>csr-active-config</key>
 				<data>
 				AwgAAA==
